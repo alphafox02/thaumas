@@ -1,0 +1,180 @@
+# Thaumas decoder
+
+Thaumas decodes aircraft ACARS carried over Iridium from the burst IQ records of the Thaumas FPGA image
+for Pluto-class boards such as the OpenSourceSDRLab PlutoSky 7020. It reads the FPGA's DDR ring directly
+on the board (`live`), or saved ring files on any Linux machine (`replay`). It recovers IDA frames,
+assembles SBD messages, validates ACARS blocks (parity and checksum), joins multi-block messages, and
+decodes the application layer (CPDLC, ADS-C and others) with
+[libacars](https://github.com/szpajder/libacars). Results go to stdout as JSON events, to status files,
+and optionally to ACARS aggregators.
+
+The ring record format, registers and reader rules are described in `docs/FPGA_INTERFACE.md`.
+
+## Building
+
+You need a C11 compiler, GNU make, Python 3 (for the tests), and libacars 2. The supported libacars
+is v2.2.3; the build scripts pin its source archive by SHA-256
+(`8539cc9570e43b1a9257bf33c724cb9b2825c034d43e81f2cfef21bb96a52a86`, tag commit
+`88402846bd0521627503e13c7c69e513f37979a0`). Download it from
+<https://codeload.github.com/szpajder/libacars/tar.gz/refs/tags/v2.2.3>.
+
+### On a PC
+
+With a system libacars that `pkg-config` finds:
+
+```sh
+make
+make check
+```
+
+Or with the pinned version in a local prefix (needs CMake; nothing is installed system-wide):
+
+```sh
+tools/build-libacars-host.sh /path/to/libacars-v2.2.3.tar.gz build/libacars-2.2.3
+make ACARS_CFLAGS=-I$PWD/build/libacars-2.2.3/include/libacars-2 \
+     ACARS_LIBS=$PWD/build/libacars-2.2.3/lib/libacars-2.a check
+```
+
+The prefix holds only the static library, so `PKG_CONFIG_PATH=$PWD/build/libacars-2.2.3/lib/pkgconfig make
+check` (and `make sanitize`) links the same pinned version.
+
+### For the board (static ARMv7 hard-float)
+
+```sh
+tools/build-armhf.sh --static arm-linux-gnueabihf-gcc /usr/arm-linux-gnueabihf \
+    /path/to/libacars-v2.2.3.tar.gz build/pluto-static
+```
+
+This builds libacars and the decoder for Cortex-A9 and links them statically, so the binary has no
+interpreter or shared-library dependencies. It runs the full test suite under `qemu-arm` (Cortex-A9),
+and writes the build provenance, the ELF report and the libacars licence notices next to the binary.
+The build is reproducible: the same source gives the same bytes. It needs the Debian/Ubuntu
+`gcc-arm-linux-gnueabihf`, `cmake` and `qemu-user` packages.
+
+## Running
+
+```
+thaumas-decoder replay [--capture-window] [--summary | --frames | --ida-fragments |
+                       --sbd-messages | --acars] [--lo-hz HZ] [options] FILE [FILE ...]
+thaumas-decoder live --exclusive [--seconds N] [--lo-hz HZ] [options]
+thaumas-decoder decode-ida BITS
+thaumas-decoder decode-sbd [--uplink] HEX [HEX ...]
+```
+
+Run `thaumas-decoder` without arguments for the full option list.
+
+### Replay
+
+`replay` reads ring files (`-` for stdin) in ring order. Use `--capture-window` for files cut from a
+running ring. Outputs:
+
+- `--acars`: validated ACARS events (one JSON object a line), with the libacars application tree under
+  `application`. Multi-block messages are joined; a chain whose final block never arrives is still
+  emitted, with `"integrity": "incomplete"` and an `assembly` object saying why.
+- `--sbd-messages`, `--ida-fragments`, `--frames`: the lower layers, for inspection.
+- `--summary`: counters only.
+
+Counters and diagnostics go to stderr. The exit status is non-zero on malformed data, burst loss or I/O
+errors.
+
+### Live, on the board
+
+```sh
+thaumas-decoder live --exclusive --ida-search bounded --fallback-samples-per-second 0 \
+    --lo-hz 1621249998 --ring-batch --decode-worker
+```
+
+- `--exclusive` confirms that no other reader owns the ring; the decoder also takes
+  `/tmp/thaumas-decoder-ring.lock` and stops if the read pointer changes under it.
+- `--lo-hz` must be the receiver's LO in Hz; it sets the frequency in events and feeds.
+- `--ring-batch --decode-worker` reads the ring on one core and decodes on the other.
+- Live starts at the live edge of the ring; `--drain-backlog` reads the existing backlog instead.
+- It runs until SIGTERM (or `--seconds N`) and prints a summary on exit. Ring epoch changes (soft
+  resets) are handled without exiting.
+
+### Search
+
+`--ida-search` chooses how frames are found in each burst: `bounded` (the live default: the FPGA's
+frame-start hints, with an optional budgeted fallback), `full` (the replay default; `--ida-search full`
+opts live out of `bounded`), `wide-full`, and hint-first variants for offline use. With `bounded`,
+`--search-ladder N` widens the search for bursts the downlink hint search misses while the CPU has
+headroom: 1 adds uplink hints, 2 adds a wider downlink hint search, 3 (replay only) adds the full wide
+search. Live uses an adaptive ladder up to 2 by default.
+`--hint-track` replaces level 2 with phase-tracked slicing at the hinted windows;
+`--hint-track-wide` tries that first and then the wider hint search. Live level 2 does that by
+default (`--hint-track-wide`); `--no-hint-track` keeps the wider hint search alone. Replay keeps the
+wider hint search unless a flag is given. Live prints its search choice at start, for example
+`live: ida_search=bounded search_ladder=2 hint_track=track-wide`.
+
+### Status files
+
+Live mode writes, once a second and atomically:
+
+- `/tmp/iri_status.txt` and `/tmp/iri_status.json`: rates, counters, CPU, ring backlog, search level
+  and feed counters;
+- `/tmp/iri_frames.txt`: the last 300 IDA fragments;
+- `/tmp/iri_acars.txt`: the last 100 ACARS events.
+
+`--no-status-files` turns them off and `--status-dir DIR` moves them. Replay writes them only with
+`--status-files`.
+
+### Feeding aggregators
+
+Up to four endpoints:
+
+- `--feed tcp:HOST:PORT`: toolkit-format JSON, one line per validated block;
+- `--feed udp:HOST:PORT`: the same, one datagram per block (for example acarshub);
+- `--feed-json udp:HOST:PORT`: application JSON, one datagram per event, with the libacars tree;
+- `--station ID`: the station ID sent with every message;
+- `--feed-queue N`: queue size (default 1000, oldest dropped first).
+
+Messages are fed only while the clock is valid: the marker file given by `--feed-sync-file` must
+exist (live default `/tmp/iri_time_synced`, written by the board's time sync after each clock set)
+and the clock must be after 2025-01-01. Messages decoded before that are discarded, never sent later
+with a wrong timestamp. The feeder has its own thread and a bounded queue, so the decoder never waits
+on the network. On exit, each endpoint reports `feed_sent`, `feed_dropped` (connection down, send
+failure or queue overflow) and `feed_held_no_time` (discarded because the clock was not valid yet);
+TCP sockets use a 30 s user timeout and keepalive to detect dead connections.
+
+For a public aggregator such as airframes.io, use the host, port and station ID from its feeder
+documentation.
+
+### Running unattended
+
+`tools/iri-decoder-supervise.sh` (busybox `sh`) restarts the decoder when it exits, with backoff for
+repeated quick failures, and keeps its logs bounded in RAM:
+
+```sh
+nohup sh iri-decoder-supervise.sh /path/to/thaumas-decoder live --exclusive ... \
+    > /dev/null 2>&1 < /dev/null &
+```
+
+- stderr and supervisor notes go to `/tmp/iri_decoder.log` (`IRI_LOG`); stdout events are discarded
+  unless `IRI_EVENTS` names a file; files are rotated past `IRI_LOG_MAX` bytes (1 MiB).
+- While `/tmp/iri_decoder.stop` (`IRI_STOP`) exists, the decoder is not restarted: create it, stop the
+  decoder with SIGTERM, use the ring by hand, then remove the file.
+- SIGTERM to the supervisor stops both cleanly.
+
+## Tests
+
+`make check` runs the C mock-ring tests and the Python suite against the built decoder. Most end-to-end
+tests generate their input with `tools/synth_ring.py`, which builds synthetic ring files from ACARS
+text (RRC-shaped DQPSK IQ with IDA framing). The fixtures are synthetic or published examples; see
+`fixtures/README.md`. `tools/sbd-acars-check.py` checks that every valid ACARS-shaped SBD message in a
+ring comes out as ACARS. `tools/ring-cut.c` cuts a ring file down to chosen bursts.
+
+Changes must also pass `make sanitize` (the same tests under AddressSanitizer and UndefinedBehaviorSanitizer,
+leaks included) and `make lint`: clang-format (`.clang-format`), gcc `-fanalyzer` with `-Wshadow -Wformat=2
+-Werror`, clang-tidy (`.clang-tidy`), shellcheck and ruff (`ruff.toml`). The lint tools install with
+`pip install clang-format clang-tidy shellcheck-py ruff`; `make lint CLANG_FORMAT=... CLANG_TIDY=...
+SHELLCHECK=... RUFF=...` points at them if they are not on `PATH`.
+
+## Licence
+
+Copyright (C) 2026 CEMAXECUTER LLC and the Thaumas contributors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version. See `LICENSE`.
+
+libacars is MIT-licensed and includes code under its own notices; see `THIRD_PARTY_NOTICES.md`.

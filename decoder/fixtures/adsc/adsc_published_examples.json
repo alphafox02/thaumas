@@ -1,0 +1,305 @@
+{
+  "provenance": "ADS-C downlink message texts published in the libacars project (MIT License, Copyright (c) 2018-2023 Tomasz Lemiech), verified against the raw files. expected_libacars is the black-box output of libacars 2.2.0 (la_acars_extract_sublabel_and_mfi + la_acars_decode_apps, AIR2GND, JSON formatter).",
+  "cases": [
+    {
+      "label": "H1",
+      "direction": "air2gnd",
+      "message_text": "#M1B/B6 LHWE1YA.ADS.N572UP07263B5872A048C9F21C1F0E5B88D700000239",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/doc/PROG_GUIDE.md",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "LHWE1YA",
+          "air_addr": ".N572UP",
+          "adsc": {
+            "tags": [
+              {
+                "basic_report": {
+                  "lat": 53.763485,
+                  "lon": 20.149097,
+                  "alt": 35996,
+                  "ts_sec": 3207.0,
+                  "pos_accuracy_nm": 0.05,
+                  "nav_redundancy": true,
+                  "tcas_avail": true
+                }
+              },
+              {
+                "earth_ref_data": {
+                  "true_trk_deg": 257.431641,
+                  "true_trk_valid": true,
+                  "gnd_spd_kts": 430.0,
+                  "vspd_ftmin": 0
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/LPAFAYA.ADS.VQ-BPJ1423CCA85D2D090886301D0D24C7D0704309088442255CC87CE2C90880DF97",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/doc/PROG_GUIDE.md",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "LPAFAYA",
+          "air_addr": ".VQ-BPJ",
+          "adsc": {
+            "tags": [
+              {
+                "wpt_change_event": {
+                  "lat": 50.34296,
+                  "lon": 16.378555,
+                  "alt": 37000,
+                  "ts_sec": 396.0,
+                  "pos_accuracy_nm": 0.25,
+                  "nav_redundancy": true,
+                  "tcas_avail": true
+                }
+              },
+              {
+                "predicted_route": {
+                  "next_wpt": {
+                    "lat": 51.722603,
+                    "lon": 19.733505,
+                    "alt": 37000,
+                    "eta_sec": 1090
+                  },
+                  "next_next_wpt": {
+                    "lat": 52.540913,
+                    "lon": 21.952572,
+                    "alt": 37000
+                  }
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/examples/decode_acars_apps.c",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "BOMASAI",
+          "air_addr": ".VT-ANB",
+          "adsc": {
+            "tags": [
+              {
+                "basic_report": {
+                  "lat": 52.040176,
+                  "lon": 19.803886,
+                  "alt": 36004,
+                  "ts_sec": 3273.125,
+                  "pos_accuracy_nm": 0.05,
+                  "nav_redundancy": true,
+                  "tcas_avail": false
+                }
+              },
+              {
+                "earth_ref_data": {
+                  "true_trk_deg": 263.671875,
+                  "true_trk_valid": true,
+                  "gnd_spd_kts": 516.0,
+                  "vspd_ftmin": 0
+                }
+              },
+              {
+                "air_ref_data": {
+                  "true_hdg_deg": 266.835938,
+                  "true_hdg_valid": true,
+                  "spd_mach": 0.8555,
+                  "vspd_ftmin": 0.0
+                }
+              },
+              {
+                "meteo_data": {
+                  "wind_spd_kts": 43.5,
+                  "wind_dir_true_deg": 46.40625,
+                  "wind_dir_valid": true,
+                  "temp_c": -62.75
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/CTUE1YA.ADS.HB-JNB1424AB686D9308CA2EBA1D0D24A2C06C1B48CA004A248050667908CA004BF6",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/examples/decode_acars_apps.c",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "CTUE1YA",
+          "air_addr": ".HB-JNB",
+          "adsc": {
+            "tags": [
+              {
+                "wpt_change_event": {
+                  "lat": 51.566563,
+                  "lon": 19.261093,
+                  "alt": 36000,
+                  "ts_sec": 2990.5,
+                  "pos_accuracy_nm": 0.25,
+                  "nav_redundancy": true,
+                  "tcas_avail": true
+                }
+              },
+              {
+                "predicted_route": {
+                  "next_wpt": {
+                    "lat": 51.519012,
+                    "lon": 19.003086,
+                    "alt": 36000,
+                    "eta_sec": 74
+                  },
+                  "next_next_wpt": {
+                    "lat": 51.329842,
+                    "lon": 18.012772,
+                    "alt": 36000
+                  }
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/AUHASMO.ADS.A6-PFE0724D9586A36C92B2DCF1F0E74A8E4807C0F7219AF407C10422E9E08A1C4",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/examples/adsc_get_position.c",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "AUHASMO",
+          "air_addr": ".A6-PFE",
+          "adsc": {
+            "tags": [
+              {
+                "basic_report": {
+                  "lat": 51.818905,
+                  "lon": 18.670406,
+                  "alt": 37552,
+                  "ts_sec": 2931.75,
+                  "pos_accuracy_nm": 0.05,
+                  "nav_redundancy": true,
+                  "tcas_avail": true
+                }
+              },
+              {
+                "earth_ref_data": {
+                  "true_trk_deg": 328.095703,
+                  "true_trk_valid": true,
+                  "gnd_spd_kts": 457.0,
+                  "vspd_ftmin": 496
+                }
+              },
+              {
+                "air_ref_data": {
+                  "true_hdg_deg": 320.888672,
+                  "true_hdg_valid": true,
+                  "spd_mach": 0.8625,
+                  "vspd_ftmin": 496.0
+                }
+              },
+              {
+                "meteo_data": {
+                  "wind_spd_kts": 66.0,
+                  "wind_dir_true_deg": 261.5625,
+                  "wind_dir_valid": true,
+                  "temp_c": -63.0
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/YQXE2YA.ADS.SP-LRH1424FD087806C0B527769F0D2500B877ED00B5401E2516707755C01340B768",
+      "source": "https://raw.githubusercontent.com/szpajder/libacars/master/examples/adsc_get_position.c",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": true,
+          "gs_addr": "YQXE2YA",
+          "air_addr": ".SP-LRH",
+          "adsc": {
+            "tags": [
+              {
+                "wpt_change_event": {
+                  "lat": 52.014942,
+                  "lon": 21.098385,
+                  "alt": 2896,
+                  "ts_sec": 2525.625,
+                  "pos_accuracy_nm": 0.05,
+                  "nav_redundancy": true,
+                  "tcas_avail": true
+                }
+              },
+              {
+                "predicted_route": {
+                  "next_wpt": {
+                    "lat": 52.035198,
+                    "lon": 21.080704,
+                    "alt": 2900,
+                    "eta_sec": 30
+                  },
+                  "next_next_wpt": {
+                    "lat": 52.154503,
+                    "lon": 20.976849,
+                    "alt": 308
+                  }
+                }
+              }
+            ],
+            "err": false
+          }
+        }
+      }
+    },
+    {
+      "label": "B6",
+      "direction": "air2gnd",
+      "message_text": "/AUHASMO.ADS.A6-PFE0024D9586A36C92B2DCF1F0E74A8E4807C0F7219AF407C10422E9E08A1C4",
+      "negative": "one payload hex digit changed (position 20); ARINC 622 CRC must fail",
+      "derived_from": "https://raw.githubusercontent.com/szpajder/libacars/master/examples/adsc_get_position.c",
+      "expected_libacars": {
+        "arinc622": {
+          "msg_type": "adsc_msg",
+          "crc_ok": false,
+          "gs_addr": "AUHASMO",
+          "air_addr": ".A6-PFE",
+          "adsc": {
+            "tags": [],
+            "err": true
+          }
+        }
+      }
+    }
+  ]
+}

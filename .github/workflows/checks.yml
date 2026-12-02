@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 CEMAXECUTER LLC
+# Style, static analysis and tests on every push and pull request (the same as CONTRIBUTING.md).
+name: checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+
+      - name: libacars 2.2.3 (pinned; checked by SHA-256)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/libacars-v2.2.3.tar.gz" \
+            https://codeload.github.com/szpajder/libacars/tar.gz/refs/tags/v2.2.3
+          decoder/tools/build-libacars-host.sh "$RUNNER_TEMP/libacars-v2.2.3.tar.gz" "$RUNNER_TEMP/libacars"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/libacars/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Lint tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet \
+            clang-format==23.1.5 clang-tidy==23.1.6 shellcheck-py==0.11.0.1 ruff==0.17.6
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Style and static analysis (tools/check.sh)
+        run: tools/check.sh
+
+      - name: Decoder tests
+        run: make -C decoder check
+
+      - name: Decoder tests under ASan and UBSan
+        run: make -C decoder sanitize
+
+      - name: Board tools (ARM cross build)
+        run: make -C common/host

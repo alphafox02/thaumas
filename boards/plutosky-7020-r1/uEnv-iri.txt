@@ -1,0 +1,3 @@
+bootargs=console=ttyPS0,115200n8 root=/dev/ram rw earlyprintk mem=960M
+iri_boot=if test -e mmc 0 /iri_enable && fatload mmc 0 0x1000000 /iri.bit.bin; then fpga load 0 0x1000000 ${filesize} && mw.l f8000008 df0d && mw.l f8000190 00100800 && setenv ramdisk_image uramdisk_iri.image.gz && setenv bootargs ${bootargs} iri=1 && echo iri bitstream loaded; fi
+sdboot=if mmcinfo; then run uenvboot; run iri_boot; echo Copying Linux from SD to RAM... && load mmc 0 ${fit_load_address} ${kernel_image} && load mmc 0 ${devicetree_load_address} ${devicetree_image} && load mmc 0 ${ramdisk_load_address} ${ramdisk_image} && bootm ${fit_load_address} ${ramdisk_load_address} ${devicetree_load_address}; fi

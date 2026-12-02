@@ -1,0 +1,14 @@
+{
+  "stage": "arinc622_application_input",
+  "source": "https://github.com/szpajder/libacars/blob/master/doc/PROG_GUIDE.md",
+  "provenance": "Published documentation example with documented expected application output.",
+  "input_ascii": "/LPAFAYA.ADS.VQ-BPJ1423CCA85D2D090886301D0D24C7D0704309088442255CC87CE2C90880DF97",
+  "expected": {
+    "application": "ADS-C",
+    "report": "waypoint_change_event",
+    "latitude_degrees": 50.3429604,
+    "longitude_degrees": 16.3785553,
+    "altitude_feet": 37000,
+    "seconds_past_hour": 396
+  }
+}

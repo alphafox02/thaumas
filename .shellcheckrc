@@ -1,0 +1,3 @@
+# Sourced files (iri.conf) are found next to the script that sources them.
+source-path=SCRIPTDIR
+external-sources=true

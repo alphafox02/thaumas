@@ -1,0 +1,124 @@
+{
+  "provenance": "Offline synthetic IQ, checked with a black-box reference decode of the exact burst samples contained in the .ring files. Contains no captured aircraft traffic.",
+  "reference_app": "iridium-sniffer with libacars 2.2.0",
+  "ring_record_version": 1,
+  "replay_profile": 4,
+  "capture_epoch": 7,
+  "adc_rate_hz": 12500000,
+  "iq_rate_hz": 250000,
+  "center_frequency_hz": 1621250000,
+  "cases": [
+    {
+      "fixture": "synthetic_acars_downlink_good.ring",
+      "sha256": "fa0d4daa56561eb3397318358bb11a6ac29cb5c2b7e4eaa0f83a50baf5d58c37",
+      "bursts": [
+        {
+          "slot": 0,
+          "burst_id": 10,
+          "first_sample_index": 0,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000001101111111011101010000000100001000100100000000001110100011001000010001000000110001000100000000000000000000000100000000000001001101001010111101110100010001000100100001011001000000000010101000101110111110011110011001011111001001101101001101100111010001000101000000011111010000000001101111000110110110001110010001",
+          "ida_fragment_index": 0,
+          "ida_continuation": true,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "760820000001001028010132aedada54d35431a1"
+        },
+        {
+          "slot": 1,
+          "burst_id": 20,
+          "first_sample_index": 1125000,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000101101111000000111010100001000011000101000011011000010100010101010010001011000011111000101110101010010000011000000100100001111001000101101110001111000100001100011001001011010011110101010011110010101001000110110001101000011100100101101001101110100011100101100011101111111000000011010110011100010001011100010000001",
+          "ida_fragment_index": 1,
+          "ida_continuation": true,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "51b0c10254c8c1d5cdc1d320d3d9ce54c8455449"
+        },
+        {
+          "slot": 2,
+          "burst_id": 30,
+          "first_sample_index": 2250000,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000111100001111000000110110001000000100010000010010010100000010001000111010100001101111110000100111110001000110000001010001010110000100000001000100100011001100110010001100110000000100100000000000000000000000000000000000000000000000000000000000000000000000001000000000000100010000000000110000001000000011000000110000",
+          "ida_fragment_index": 2,
+          "ida_continuation": false,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "43205445d35483849f7f"
+        }
+      ],
+      "reassembled_ida_hex": "760820000001001028010132aedada54d35431a151b0c10254c8c1d5cdc1d320d3d9ce54c845544943205445d35483849f7f",
+      "sbd_payload_hex": "0132aedada54d35431a151b0c10254c8c1d5cdc1d320d3d9ce54c845544943205445d35483849f7f",
+      "reference_acars": {
+        "err": false,
+        "crc_ok": true,
+        "more": false,
+        "reg": ".ZZTST1",
+        "mode": "2",
+        "label": "Q0",
+        "blk_id": "A",
+        "ack": "!",
+        "msg_text": "THAUMAS SYNTHETIC TEST"
+      },
+      "expected_accepted_aircraft_events": 1
+    },
+    {
+      "fixture": "synthetic_acars_downlink_bad_crc.ring",
+      "sha256": "d487534ca1729808b53268736ffcb25f3a33979f7dafc15f8de82d025392ce52",
+      "bursts": [
+        {
+          "slot": 0,
+          "burst_id": 10,
+          "first_sample_index": 0,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000001101111111011101010000000100001000100100000000001110100011001000010001000000110001000100000000000000000000000100000000000001001101001010111101110100010001000100100001011001000000000010101000101110111110011110011001011111001001101101001101100111010001000101000000011111010000000001101111000110110110001110010001",
+          "ida_fragment_index": 0,
+          "ida_continuation": true,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "760820000001001028010132aedada54d35431a1"
+        },
+        {
+          "slot": 1,
+          "burst_id": 20,
+          "first_sample_index": 1125000,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000101101111000000111010100001000011000101000011011000010100010101010010001011000011111000101110101010010000011000000100100001111001000101101110001111000100001100011001001011010011110101010011110010101001000110110001101000011100100101101001101110100011100101100011101111111000000011010110011100010001011100010000001",
+          "ida_fragment_index": 1,
+          "ida_continuation": true,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "51b0c10254c8c1d5cdc1d320d3d9ce54c8455449"
+        },
+        {
+          "slot": 2,
+          "burst_id": 30,
+          "first_sample_index": 2250000,
+          "iq_sample_count": 2570,
+          "frame_direction": "downlink",
+          "frame_bits_msb_first": "0011000000110000111100110000000000000000000000000010001100000001000000111100001111000000110110001000000100010000010010010100000010001000111010100001101111110000100111110001000110000001010001010111000100110001001100110011001100110010001100110000001100100000000000000000000000000000000000000000000000000000000000000000000011001100000010001100010000001000100000000100100001000000010000",
+          "ida_fragment_index": 2,
+          "ida_continuation": false,
+          "ida_crc_ok": true,
+          "ida_fragment_hex": "43205445d35483859f7f"
+        }
+      ],
+      "reassembled_ida_hex": "760820000001001028010132aedada54d35431a151b0c10254c8c1d5cdc1d320d3d9ce54c845544943205445d35483859f7f",
+      "sbd_payload_hex": "0132aedada54d35431a151b0c10254c8c1d5cdc1d320d3d9ce54c845544943205445d35483859f7f",
+      "reference_acars": {
+        "err": false,
+        "crc_ok": false,
+        "more": false,
+        "reg": ".ZZTST1",
+        "mode": "2",
+        "label": "Q0",
+        "blk_id": "A",
+        "ack": "!",
+        "msg_text": "THAUMAS SYNTHETIC TEST"
+      },
+      "expected_accepted_aircraft_events": 0
+    }
+  ]
+}

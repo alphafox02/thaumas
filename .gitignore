@@ -1,0 +1,8 @@
+# release outputs and binaries are built, not committed
+release/
+*.bit.bin
+*.image.gz
+common/host/iri_ring
+common/host/iri_sntp
+.private-patterns
+__pycache__/

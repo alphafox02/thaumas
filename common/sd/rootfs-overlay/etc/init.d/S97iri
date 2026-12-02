@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 CEMAXECUTER LLC
+# Thaumas: start the Iridium node from the SD card.  Runs only when U-Boot loaded the
+# iri bitstream (it adds iri=1 to the kernel command line); otherwise does nothing.
+case "$1" in
+  start)
+    grep -qw "iri=1" /proc/cmdline || exit 0
+    mkdir -p /media/iri
+    mount -o ro /dev/mmcblk0p1 /media/iri 2>/dev/null || exit 0
+    [ -f /media/iri/iri/autorun.sh ] && (sh /media/iri/iri/autorun.sh > /tmp/iri_boot.log 2>&1 &)
+    ;;
+esac
+exit 0

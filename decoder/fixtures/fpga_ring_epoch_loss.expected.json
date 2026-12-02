@@ -1,0 +1,133 @@
+[
+  {
+    "record_type": 17,
+    "record_version": 1,
+    "length_words": 4,
+    "slot": 0,
+    "capture_epoch": 7,
+    "capture_index": 1000,
+    "ring_drops": 2,
+    "health_flags": 0,
+    "busy_count": 4,
+    "hint_overflow": false
+  },
+  {
+    "record_type": 16,
+    "record_version": 1,
+    "length_words": 4,
+    "slot": 0,
+    "capture_epoch": 7,
+    "adc_sample_index": 1025,
+    "edge_count": 1
+  },
+  {
+    "record_type": 2,
+    "record_version": 1,
+    "length_words": 5,
+    "slot": 3,
+    "capture_epoch": 7,
+    "burst_id": 42,
+    "chunk_sequence": 0,
+    "first": true,
+    "last": false,
+    "sample_index": 1100,
+    "frequency_offset": 0,
+    "loss": false,
+    "samples_iq": [
+      [
+        1,
+        -2
+      ],
+      [
+        3,
+        -4
+      ]
+    ]
+  },
+  {
+    "record_type": 2,
+    "record_version": 1,
+    "length_words": 5,
+    "slot": 3,
+    "capture_epoch": 7,
+    "burst_id": 42,
+    "chunk_sequence": 1,
+    "first": false,
+    "last": false,
+    "sample_index": 1200,
+    "frequency_offset": 0,
+    "loss": true,
+    "degraded": true,
+    "samples_iq": [
+      [
+        5,
+        -6
+      ],
+      [
+        7,
+        -8
+      ]
+    ]
+  },
+  {
+    "record_type": 17,
+    "record_version": 1,
+    "length_words": 4,
+    "slot": 0,
+    "capture_epoch": 8,
+    "capture_index": 25,
+    "ring_drops": 0,
+    "health_flags": 0,
+    "busy_count": 0,
+    "hint_overflow": false
+  },
+  {
+    "record_type": 2,
+    "record_version": 1,
+    "length_words": 5,
+    "slot": 3,
+    "capture_epoch": 8,
+    "burst_id": 42,
+    "chunk_sequence": 2,
+    "first": false,
+    "last": true,
+    "sample_index": 1300,
+    "frequency_offset": 0,
+    "loss": false,
+    "degraded": true,
+    "samples_iq": [
+      [
+        9,
+        -10
+      ],
+      [
+        11,
+        -12
+      ]
+    ]
+  },
+  {
+    "record_type": 2,
+    "record_version": 1,
+    "length_words": 5,
+    "slot": 3,
+    "capture_epoch": 8,
+    "burst_id": 42,
+    "chunk_sequence": 0,
+    "first": true,
+    "last": true,
+    "sample_index": 1000,
+    "frequency_offset": 0,
+    "loss": false,
+    "samples_iq": [
+      [
+        1,
+        -2
+      ],
+      [
+        3,
+        -4
+      ]
+    ]
+  }
+]
