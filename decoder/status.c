@@ -69,6 +69,9 @@ void status_publish(struct status *s, const struct status_counters *c)
     __atomic_store_n(&s->published.ida, c->ida, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.acars, c->acars, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.ladder_level, c->ladder_level, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.pps_state, c->pps_state, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.pps_ppb, c->pps_ppb, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.pps_offset_us, c->pps_offset_us, __ATOMIC_RELAXED);
     __atomic_store_n(&s->sequence, sequence + 2, __ATOMIC_RELEASE);
 }
 
@@ -85,6 +88,9 @@ static void read_counters(struct status *s, struct status_counters *c)
         c->ida = __atomic_load_n(&s->published.ida, __ATOMIC_RELAXED);
         c->acars = __atomic_load_n(&s->published.acars, __ATOMIC_RELAXED);
         c->ladder_level = __atomic_load_n(&s->published.ladder_level, __ATOMIC_RELAXED);
+        c->pps_state = __atomic_load_n(&s->published.pps_state, __ATOMIC_RELAXED);
+        c->pps_ppb = __atomic_load_n(&s->published.pps_ppb, __ATOMIC_RELAXED);
+        c->pps_offset_us = __atomic_load_n(&s->published.pps_offset_us, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&s->sequence, __ATOMIC_RELAXED) == before)
             return;
@@ -355,10 +361,33 @@ static void *run(void *data)
                 m = add < 0 ? -1 : m + add;
             }
         }
+        /* PPS, last and only once PPS records arrive: "| pps: locked -0.768 ppm clock -44.123 ms" (the
+         * system clock minus PPS), and "pps":{...} in the JSON. */
+        if (now.pps_state >= 0) {
+            static const char *const names[] = {"unanchored", "locked", "holdover"};
+            const char *state = names[now.pps_state <= 2 ? now.pps_state : 0];
+            double ppm = (double)now.pps_ppb / 1000.0, offset_ms = (double)now.pps_offset_us / 1000.0;
+            bool offset = now.pps_offset_us != STATUS_NO_OFFSET;
+            if (n > 0 && (size_t)n < sizeof text) {
+                int add = offset ? snprintf(text + n, sizeof text - (size_t)n, " | pps: %s %.3f ppm clock %.3f ms",
+                                            state, ppm, offset_ms)
+                                 : snprintf(text + n, sizeof text - (size_t)n, " | pps: %s %.3f ppm", state, ppm);
+                n = add < 0 ? -1 : n + add;
+            }
+            if (m > 0 && (size_t)m < sizeof json) {
+                int add = offset ? snprintf(json + m, sizeof json - (size_t)m,
+                                            "],\"pps\":{\"state\":\"%s\",\"ppm\":%.3f,\"clock_offset_ms\":%.3f}}\n",
+                                            state, ppm, offset_ms)
+                                 : snprintf(json + m, sizeof json - (size_t)m,
+                                            "],\"pps\":{\"state\":\"%s\",\"ppm\":%.3f,\"clock_offset_ms\":null}}\n",
+                                            state, ppm);
+                m = add < 0 ? -1 : m + add;
+            }
+        } else if (m > 0 && (size_t)m < sizeof json) {
+            m += snprintf(json + m, sizeof json - (size_t)m, "]}\n");
+        }
         if (n > 0 && (size_t)n < sizeof text)
             n += snprintf(text + n, sizeof text - (size_t)n, "\n");
-        if (m > 0 && (size_t)m < sizeof json)
-            m += snprintf(json + m, sizeof json - (size_t)m, "]}\n");
         last = now;
         if (n > 0)
             replace_file(s, "iri_status.txt", text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
@@ -422,6 +451,7 @@ struct status *status_start(const char *directory, int cpu)
         return NULL;
     snprintf(s->directory, sizeof s->directory, "%s", directory ? directory : "/tmp");
     s->cpu = cpu;
+    s->published.pps_state = -1; /* no PPS line until the decode thread has seen PPS records */
     pthread_mutex_init(&s->registers_lock, NULL);
     if (pthread_create(&s->thread, NULL, run, s) != 0) {
         free(s);

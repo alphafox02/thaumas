@@ -4,6 +4,7 @@
 
 #include "offline_decode.h"
 #include "feeder.h"
+#include "pps_clock.h"
 #include "status.h"
 
 #include <inttypes.h>
@@ -1049,6 +1050,8 @@ struct acars_origin {
     double level_db; /* relative signal level of the first fragment (feed only) */
     bool has_header; /* the optional 8-byte Iridium prefix, for the feed's "header" */
     uint8_t header[8];
+    uint8_t time_quality; /* as struct ida_origin */
+    int64_t rx_time_ns;
 };
 
 /*
@@ -1398,9 +1401,17 @@ static enum acars_result emit_acars_event(struct sbd_reassembly *state, const st
         fprintf(out, "%" PRIu32, *epoch);
     else
         fputs("null", out);
-    fprintf(out,
-            ",\"rx_time_utc\":null,\"report_time_utc\":null,\"time_quality\":\"unanchored\","
-            "\"integrity\":\"%s\",\"aircraft_registration\":",
+    /* Receive time: the first block's, from the PPS clock; without one, unanchored as before. */
+    const struct acars_origin *timed = blocks[0].has_origin && blocks[0].origin.time_quality ? &blocks[0].origin : NULL;
+    if (timed) {
+        char utc[40];
+        pps_format_utc(timed->rx_time_ns, utc, sizeof utc);
+        fprintf(out, ",\"rx_time_utc\":\"%s\",\"report_time_utc\":null,\"time_quality\":\"%s\"", utc,
+                pps_quality_name((enum pps_quality)timed->time_quality));
+    } else {
+        fputs(",\"rx_time_utc\":null,\"report_time_utc\":null,\"time_quality\":\"unanchored\"", out);
+    }
+    fprintf(out, ",\"integrity\":\"%s\",\"aircraft_registration\":",
             kind == ACARS_EVENT_INCOMPLETE ? "incomplete" : "validated");
     write_acars_string(out, header->reg, strlen(header->reg));
     fputs(",\"label\":", out);
@@ -1460,9 +1471,13 @@ static enum acars_result emit_acars_event(struct sbd_reassembly *state, const st
     if (result == ACARS_EMITTED && state && state->status) {
         struct status_event event = {
             .uplink = uplink, .incomplete = kind == ACARS_EVENT_INCOMPLETE, .block = header->block_id};
-        struct timeval now;
-        gettimeofday(&now, NULL);
-        event.wall_time = (double)now.tv_sec + (double)now.tv_usec / 1e6;
+        if (timed) {
+            event.wall_time = (double)timed->rx_time_ns / 1e9;
+        } else {
+            struct timeval now;
+            gettimeofday(&now, NULL);
+            event.wall_time = (double)now.tv_sec + (double)now.tv_usec / 1e6;
+        }
         const char *reg = header->reg;
         while (*reg == '.')
             ++reg;
@@ -2000,6 +2015,8 @@ static void complete_sbd(struct sbd_reassembly *state, const struct pending_sbd 
         .lo_hz = lo_hz,
         .carrier_offset_hz = message->first.carrier_offset_hz,
         .uplink = message->first.uplink,
+        .time_quality = message->first.time_quality,
+        .rx_time_ns = message->first.rx_time_ns,
     };
     if (source.has_header)
         memcpy(source.header, before, sizeof source.header);

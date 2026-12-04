@@ -37,6 +37,31 @@ uint32_t live_device_read_register(void *device, unsigned offset)
     return device_read(device, (enum thaumas_register)offset);
 }
 
+static int64_t realtime_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+bool live_device_sample_clock(void *device, uint64_t *sample_index, int64_t *wall_ns)
+{
+    /* A few tries: a read pair interrupted for more than 50 us is not a good anchor. */
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        int64_t before = realtime_ns();
+        uint32_t high = device_read(device, THAUMAS_SAMPLE_IDX_HI);
+        uint32_t low = device_read(device, THAUMAS_SAMPLE_IDX_LO);
+        uint32_t again = device_read(device, THAUMAS_SAMPLE_IDX_HI);
+        int64_t after = realtime_ns();
+        if (high != again || after - before > 50000 || after < before)
+            continue;
+        *sample_index = (uint64_t)high << 32 | low;
+        *wall_ns = before + (after - before) / 2;
+        return true;
+    }
+    return false;
+}
+
 static void device_copy32(void *context, uint32_t offset, uint8_t *to, size_t length)
 {
     const struct mapped_device *device = context;

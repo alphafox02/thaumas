@@ -9,6 +9,7 @@
 #include "ladder_history.h"
 #include "live_device.h"
 #include "offline_decode.h"
+#include "pps_clock.h"
 #include "stage_timing.h"
 
 #include <errno.h>
@@ -183,7 +184,9 @@ struct replay_options {
     uint32_t lo_hz;
     bool has_takeover_index;
     uint64_t takeover_index; /* replays a saved live-edge capture under the reader rule */
-    unsigned worker_blocks;  /* --worker-queue-ms, converted to 128-record blocks */
+    bool has_pps_anchor;
+    struct pps_anchor pps_anchor; /* --pps-anchor: a sample index and the UTC time it was read at */
+    unsigned worker_blocks;       /* --worker-queue-ms, converted to 128-record blocks */
     bool pin_threads;
     int ladder_max;             /* --search-ladder N: fixed level N (0-3); -1 = off */
     enum hint_track hint_track; /* --hint-track, --hint-track-wide: what ladder level 2 searches */
@@ -191,6 +194,36 @@ struct replay_options {
     bool status_files;
     const char *status_dir;
 };
+
+/* "INDEX@SECONDS[.FRACTION]": a sample index and the UTC time it was current (up to nanoseconds). */
+static bool parse_pps_anchor(const char *text, struct pps_anchor *anchor)
+{
+    char *end = NULL;
+    if (*text < '0' || *text > '9')
+        return false;
+    errno = 0;
+    unsigned long long index = strtoull(text, &end, 10);
+    if (errno || *end != '@' || end[1] < '0' || end[1] > '9')
+        return false;
+    const char *time_text = end + 1;
+    long long seconds = strtoll(time_text, &end, 10);
+    if (errno || seconds < 0 || seconds > 4000000000LL)
+        return false;
+    int64_t fraction = 0, scale = 1000000000;
+    if (*end == '.') {
+        for (++end; *end >= '0' && *end <= '9'; ++end) {
+            if (scale > 1) {
+                scale /= 10;
+                fraction += (*end - '0') * scale;
+            }
+        }
+    }
+    if (*end)
+        return false;
+    anchor->sample_index = index;
+    anchor->wall_ns = seconds * 1000000000LL + fraction;
+    return true;
+}
 
 /* Feed options shared by live and replay. Returns 1 if consumed (advancing *i), 0 if not a feed
  * option, -1 on an invalid value. */
@@ -259,6 +292,7 @@ struct replay_state {
     struct bounded_search *bounded;
     struct stage_timing *timing;
     bool uplink;
+    bool pps_fixed; /* --pps-anchor (see pps below) */
     uint32_t lo_hz;
     const struct acars_sink *sink;
     bool capture_window;
@@ -339,6 +373,14 @@ struct replay_state {
     uint64_t full_attempts;
     uint64_t wide_attempts;
     uint64_t wide_recoveries;
+    /* PPS time (pps_clock.h), on the decode thread. An edge's anchor comes from the fixed
+     * --pps-anchor (replay) or, live, from the device (stored by the reader, __atomic) while
+     * pps_marker exists. latest_index: the newest IQ sample index, for the status line's state. */
+    struct pps_clock pps;
+    struct pps_anchor pps_anchor;
+    void *pps_device;
+    const char *pps_marker;
+    uint64_t latest_index;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -548,6 +590,47 @@ static bool record_index(const struct fpga_ring_record *record, uint64_t *index)
     }
 }
 
+static const int64_t PPS_VALID_FROM_NS = 1735689600LL * 1000000000; /* 2025-01-01, as the feed's time gate */
+
+static bool pps_anchor_now(struct replay_state *replay, struct pps_anchor *anchor)
+{
+    if (replay->pps_fixed) {
+        *anchor = replay->pps_anchor;
+        return true;
+    }
+    void *device = __atomic_load_n(&replay->pps_device, __ATOMIC_ACQUIRE);
+    if (!device || !replay->pps_marker || access(replay->pps_marker, F_OK) != 0)
+        return false;
+    return live_device_sample_clock(device, &anchor->sample_index, &anchor->wall_ns) &&
+           anchor->wall_ns >= PPS_VALID_FROM_NS;
+}
+
+static void observe_pps(struct replay_state *replay, const struct fpga_ring_record *record)
+{
+    struct pps_anchor anchor;
+    bool anchored = pps_anchor_now(replay, &anchor);
+    pps_clock_edge(&replay->pps, record->data.pps.adc_sample_index, record->data.pps.edge_count,
+                   record->data.pps.capture_epoch, anchored ? &anchor : NULL);
+}
+
+static void write_pps_summary(const char *command, const struct replay_state *replay)
+{
+    const struct pps_stats *p = &replay->pps.stats;
+    if (!p->edges)
+        return;
+    fprintf(stderr,
+            "%s: pps_edges=%" PRIu64 " pps_labelled=%" PRIu64 " pps_unlabelled=%" PRIu64 " pps_ambiguous=%" PRIu64
+            " pps_label_jumps=%" PRIu64 " pps_rate_rejects=%" PRIu64 " pps_gaps=%" PRIu64 " pps_missed_edges=%" PRIu64
+            " pps_epoch_resets=%" PRIu64 " pps_ppm=%.3f pps_times_locked=%" PRIu64 " pps_times_holdover=%" PRIu64
+            " pps_times_unanchored=%" PRIu64,
+            command, p->edges, p->labelled, p->unlabelled, p->ambiguous, p->label_jumps, p->rate_rejects, p->gaps,
+            p->missed_edges, p->epoch_resets, pps_clock_ppm(&replay->pps), p->stamped[PPS_LOCKED],
+            p->stamped[PPS_HOLDOVER], p->stamped[PPS_UNANCHORED]);
+    if (p->has_offset)
+        fprintf(stderr, " pps_clock_offset_ms=%.3f", p->offset_ms);
+    fputc('\n', stderr);
+}
+
 static void observe_epoch(struct replay_state *replay, uint32_t epoch)
 {
     if (replay->has_epoch && replay->capture_epoch != epoch) {
@@ -721,6 +804,12 @@ static void write_ida(struct replay_state *replay, const struct recovered_ida *r
            origin->uplink ? "uplink" : "downlink", (unsigned)slot, origin->burst_id);
     if (replay->has_epoch)
         printf(",\"capture_epoch\":%" PRIu32, origin->epoch);
+    if (origin->time_quality) {
+        char utc[40];
+        pps_format_utc(origin->rx_time_ns, utc, sizeof utc);
+        printf(",\"rx_time_utc\":\"%s\",\"time_quality\":\"%s\"", utc,
+               pps_quality_name((enum pps_quality)origin->time_quality));
+    }
     printf(",\"sync_sample_index\":%" PRIu64 ",\"sync_bit_errors\":%u,\"bch_corrected_bits\":%u"
            ",\"carrier_offset_hz\":%.1f,\"frame_bits_msb_first\":\"%s\",\"ida_crc_ok\":true"
            ",\"ida_header\":%" PRIu32 ",\"sequence\":%u,\"continuation\":%s,\"payload_hex\":\"",
@@ -735,6 +824,14 @@ static void emit_ida(struct replay_state *replay, const struct recovered_ida *re
                      const struct ida_origin *origin, uint8_t slot)
 {
     uint64_t started = replay->timing ? thread_cpu_ns() : 0;
+    struct ida_origin stamped = *origin;
+    int64_t utc_ns = 0;
+    enum pps_quality quality = pps_clock_stamp(&replay->pps, origin->sync_index, origin->epoch, &utc_ns);
+    if (quality != PPS_UNANCHORED) {
+        stamped.time_quality = (uint8_t)quality;
+        stamped.rx_time_ns = utc_ns;
+    }
+    origin = &stamped;
     if (replay->status) {
         struct status_fragment fragment = {
             .freq_hz = replay->lo_hz + origin->carrier_offset_hz,
@@ -744,9 +841,13 @@ static void emit_ida(struct replay_state *replay, const struct recovered_ida *re
             .header = recovered->fragment.header,
             .length = (uint8_t)recovered->fragment.length,
         };
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        fragment.wall_time = (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+        if (origin->time_quality) {
+            fragment.wall_time = (double)origin->rx_time_ns / 1e9;
+        } else {
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            fragment.wall_time = (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+        }
         memcpy(fragment.payload, recovered->fragment.payload,
                recovered->fragment.length < sizeof fragment.payload ? recovered->fragment.length
                                                                     : sizeof fragment.payload);
@@ -1432,6 +1533,11 @@ static void publish_status(struct replay_state *replay)
         .ida = replay->frame_candidates,
         .acars = replay->sbd.events,
         .ladder_level = replay->ladder_max >= 0 ? __atomic_load_n(&replay->ladder_level, __ATOMIC_RELAXED) : -1,
+        .pps_state = replay->pps.stats.edges
+                         ? (int)pps_clock_state(&replay->pps, replay->latest_index, replay->capture_epoch)
+                         : -1,
+        .pps_ppb = llround(pps_clock_ppm(&replay->pps) * 1000),
+        .pps_offset_us = replay->pps.stats.has_offset ? llround(replay->pps.stats.offset_ms * 1000) : STATUS_NO_OFFSET,
     };
     status_publish(replay->status, &counters);
 }
@@ -1450,8 +1556,11 @@ static void process_record(struct replay_state *replay, struct frame_input *fram
     }
     if (record->type == FPGA_RING_HEARTBEAT)
         observe_heartbeat(replay, record);
-    else if (record->type == FPGA_RING_PPS)
+    else if (record->type == FPGA_RING_PPS) {
         observe_epoch(replay, record->data.pps.capture_epoch);
+        observe_pps(replay, record);
+    } else if (iq && record->data.iq.sample_index > replay->latest_index)
+        replay->latest_index = record->data.iq.sample_index;
     bool leading = iq && replay->allow_leading && !replay->slots[record->slot].seen_first &&
                    (!(record->flags & FPGA_RING_FIRST) || stale);
     if (replay->has_epoch && !leading)
@@ -1574,6 +1683,8 @@ static int replay_records(int input, const struct replay_options *options)
     };
     if (options->has_takeover_index)
         set_takeover_index(&replay, options->takeover_index);
+    replay.pps_fixed = options->has_pps_anchor;
+    replay.pps_anchor = options->pps_anchor;
     uint8_t *buffer = malloc(FPGA_RING_MAX_RECORD_BYTES);
     if (!buffer) {
         perror("replay: allocate input buffer");
@@ -1787,6 +1898,7 @@ static int replay_records(int input, const struct replay_options *options)
     fprintf(stderr, " heartbeat_records=%" PRIu64 " epoch_changes=%" PRIu64 " iq_loss_records=%" PRIu64,
             replay.heartbeat_records, replay.epoch_changes, replay.iq_loss_records);
     fputc('\n', stderr);
+    write_pps_summary("replay", &replay);
     if (replay.capture_window || options->output == REPLAY_SUMMARY)
         write_window_summary(&replay);
     if (options->output == REPLAY_FRAMES || synthetic) {
@@ -1871,9 +1983,13 @@ struct live_decoder {
     struct status *status;
 };
 
+static const char LIVE_TIME_MARKER[] = "/tmp/iri_time_synced"; /* iri_sntp writes it after a real clock set */
+
 static void live_device_ready(void *context, void *device)
 {
     struct live_decoder *decoder = context;
+    /* PPS anchors: the decode thread reads the sample index through it (finished before NULL). */
+    __atomic_store_n(&decoder->replay.pps_device, device, __ATOMIC_RELEASE);
     if (!decoder->status)
         return;
     const struct status_registers registers = {
@@ -2472,12 +2588,14 @@ static int live_main(int argc, char **argv)
         if (!decoder->worker)
             perror("live: start decode worker");
     }
+    /* PPS edges are labelled only while the system clock is synced (the feed's time marker). */
+    decoder->replay.pps_marker = feed.sync_file ? feed.sync_file : LIVE_TIME_MARKER;
     struct feeder *feeder = NULL;
     if (feed.count) {
         feed.cpu = pin_threads && use_worker ? 0 : -1; /* CPU0, with the reader; CPU1 does search */
         /* Time gate: iri_sntp writes this marker after every real clock set. */
         if (!feed.sync_file)
-            feed.sync_file = "/tmp/iri_time_synced";
+            feed.sync_file = LIVE_TIME_MARKER;
         feeder = feeder_start(&feed);
         if (!feeder)
             perror("live: start feeder");
@@ -2510,6 +2628,7 @@ static int live_main(int argc, char **argv)
             replay->frame_candidates, replay->sbd.events, replay->sbd.rejected, replay->sbd.overflow,
             decoder->output.sent, decoder->output.dropped + decoder->output.count, decoder->output.high_water,
             replay->frame_buffer_overflows, replay->sbd.uplink_envelope_near_misses, decoder->output.too_large);
+    write_pps_summary("live", replay);
     clear_bounded(replay->bounded);
     feeder_stop(feeder, "live", stderr);
     decoder->replay.sbd.feeder = NULL;
@@ -2562,7 +2681,13 @@ static void usage(FILE *stream)
           "instead of the wide downlink hint search; --hint-track-wide tracks, then runs the wide hint search\n"
           "(the live default; replay needs it explicitly). --no-hint-track (live) keeps the wide hint search.\n"
           "--takeover-sample-index N replays a saved live-edge capture: bursts first-chunked, and heartbeat,\n"
-          "PPS and hint records indexed, more than 50 ms before N are leading (reader rule).\n"
+          "PPS and hint records indexed, more than 50 ms before N are leading (reader rule).\n",
+          stream);
+    fputs("PPS time: with PPS records and a synced clock (live: the feed's time marker), IDA fragments and\n"
+          "ACARS events get rx_time_utc from the PPS edges and the measured sample rate, with time_quality\n"
+          "pps_locked (within 2 s of an edge) or holdover (up to 10 s); otherwise nothing changes. Feed\n"
+          "timestamps stay the send time. --pps-anchor INDEX@UNIX_SECONDS[.FRACTION] (replay) names the UTC\n"
+          "time at which sample INDEX was current, in place of the live clock.\n"
           "--summary reports counts and suppresses per-record JSON.\n"
           "--frames emits downlink frame candidates for the 382-bit profile.\n"
           "--ida-fragments emits CRC-checked IDA fragments recovered from ABI 4 IQ.\n"
@@ -2702,6 +2827,15 @@ int main(int argc, char **argv)
         if (strcmp(option, "--uplink") == 0) {
             options.uplink = true;
             ++path_index;
+            continue;
+        }
+        if (strcmp(option, "--pps-anchor") == 0) {
+            if (argc - path_index < 3 || !parse_pps_anchor(argv[path_index + 1], &options.pps_anchor)) {
+                fputs("replay: --pps-anchor needs SAMPLE_INDEX@UNIX_SECONDS[.FRACTION]\n", stderr);
+                return 2;
+            }
+            options.has_pps_anchor = true;
+            path_index += 2;
             continue;
         }
         if (strcmp(option, "--search-trace") == 0) {

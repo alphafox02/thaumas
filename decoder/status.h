@@ -21,7 +21,13 @@ struct feeder;
 struct status_counters {
     uint64_t bursts_started, bursts_searched, bursts_hinted, hints, ida, acars;
     int ladder_level;
+    /* PPS time (pps_clock.h): -1 before any PPS record, else enum pps_quality now; the measured
+     * rate offset in parts per billion, and the system clock minus PPS in microseconds
+     * (STATUS_NO_OFFSET: no anchor yet). Shown only once PPS records arrive. */
+    int pps_state;
+    int64_t pps_ppb, pps_offset_us;
 };
+#define STATUS_NO_OFFSET INT64_MIN
 
 struct status_fragment {
     double wall_time; /* UTC seconds at decode */

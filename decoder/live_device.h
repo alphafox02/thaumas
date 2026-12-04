@@ -4,6 +4,8 @@
 #define LIVE_DEVICE_H
 
 #include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #include "fpga_ring.h"
 
@@ -32,6 +34,9 @@ struct live_handlers {
 
 /* Read-only register access for housekeeping threads (offset in bytes). */
 uint32_t live_device_read_register(void *device, unsigned offset);
+/* The FPGA sample index and CLOCK_REALTIME read together (the midpoint of the read pair), for the
+ * PPS clock's anchor; false if no undisturbed read succeeded. */
+bool live_device_sample_clock(void *device, uint64_t *sample_index, int64_t *wall_ns);
 
 /* DDR copy for the live reader: per-record volatile 32-bit or 64-bit loads, or plain memcpy of
  * whole published spans into a cached buffer (see live_ring_use_span). */

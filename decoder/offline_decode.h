@@ -33,6 +33,8 @@ struct ida_origin {
     uint32_t burst_id;
     uint32_t epoch;
     bool uplink;
+    uint8_t time_quality; /* enum pps_quality (pps_clock.h); 0, unanchored: no rx_time_ns */
+    int64_t rx_time_ns;   /* UTC nanoseconds at sync_index, from the PPS clock */
 };
 
 struct pending_sbd {

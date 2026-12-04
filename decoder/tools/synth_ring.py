@@ -197,6 +197,10 @@ def heartbeat_record(index, epoch):
     return struct.pack("<HBBHBBQIIII", 0x1D1D, 0x11, 1, 4, 0, 0, index, epoch, 0, 0, 0)
 
 
+def pps_record(index, count, epoch):
+    return struct.pack("<HBBHBBQIIII", 0x1D1D, 0x10, 1, 4, 0, 0, index, count, 0, epoch, 0)
+
+
 def hint_record(index, burst, slot, uplink=False, score=(31, 32)):
     return struct.pack("<HBBHBBQIIHHI", 0x1D1D, 0x12, 1, 4, slot, int(uplink), index, burst, 0, *score, 0)
 
@@ -264,6 +268,10 @@ class Ring:
     def uplink_message(self, acars, start_tick, **burst_options):
         """An uplink (mobile-originated, air-to-ground) SBD message: 31-byte envelope + ACARS block."""
         return self.fragments(uplink_envelope(len(acars)) + acars, start_tick, uplink=True, **burst_options)
+
+    def pps(self, index, count, epoch=None):
+        """A PPS record: the edge at sample INDEX, edge count COUNT (in this ring's epoch by default)."""
+        self.items.append((index, len(self.items), pps_record(index, count, self.epoch if epoch is None else epoch)))
 
     def data(self):
         items = list(self.items)

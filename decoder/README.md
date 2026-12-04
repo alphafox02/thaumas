@@ -106,6 +106,30 @@ default (`--hint-track-wide`); `--no-hint-track` keeps the wider hint search alo
 wider hint search unless a flag is given. Live prints its search choice at start, for example
 `live: ida_search=bounded search_ladder=2 hint_track=track-wide`.
 
+### PPS time
+
+When the FPGA's PPS input has a GPS 1 PPS and the system clock is synced, IDA fragments and ACARS
+events get a receive time from the PPS edges: `"rx_time_utc":"2026-12-03T20:09:05.511474469Z"` with
+`"time_quality":"pps_locked"` (within 2 s of an edge) or `"holdover"` (up to 10 s after the last good
+edge). The system clock only names each edge's UTC second; the sample rate between edges is measured,
+so the oscillator's offset (typically under a ppm) is corrected too.
+
+- An edge is labelled from the sample index and the system clock read together (live: only while the
+  feed's time marker exists), and must fall within 0.3 s of a whole second. Later edges are labelled
+  by their edge count; a clock that disagrees restarts the PPS clock.
+- Each edge interval must be 1 s within 50 ppm. A bad interval, missing pulses, a capture epoch
+  change or a disagreeing clock restarts it; times are given again from the second good edge. Missing
+  pulses (the FPGA counts only edges it saw) are counted as `pps_gaps` and `pps_missed_edges`, other
+  bad intervals as `pps_rate_rejects`.
+- Without PPS, or past the holdover limit, nothing changes: no `rx_time_utc` on fragments, and ACARS
+  events keep `"rx_time_utc":null,"time_quality":"unanchored"`. Feed timestamps stay the send time.
+- With PPS records, the status line ends with `| pps: locked -0.768 ppm clock -44.123 ms` (state, measured
+  rate offset, system clock minus PPS), the JSON gets `"pps":{...}`, and the status page lists fragments
+  and events at their PPS time. The exit summary adds `pps_edges`, `pps_labelled`, rejects and
+  `pps_clock_offset_ms`.
+- Replay: `--pps-anchor INDEX@UNIX_SECONDS[.FRACTION]` stands in for the clock (a sample index and the
+  UTC time it was current), for example from `SAMPLE_IDX` and `date +%s.%N` read together.
+
 ### Status files
 
 Live mode writes, once a second and atomically:

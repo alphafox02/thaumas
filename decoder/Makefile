@@ -10,7 +10,8 @@ BUILD_DIR ?= .
 TEST_RUNNER ?=
 DECODER = $(BUILD_DIR)/thaumas-decoder
 MOCK_TEST = $(BUILD_DIR)/test-live-ring
-OBJECTS = $(addprefix $(BUILD_DIR)/,fpga_ring.o replay.o offline_decode.o live_ring.o live_device.o decode_worker.o feeder.o status.o)
+PPS_TEST = $(BUILD_DIR)/test-pps-clock
+OBJECTS = $(addprefix $(BUILD_DIR)/,fpga_ring.o replay.o offline_decode.o live_ring.o live_device.o decode_worker.o feeder.o status.o pps_clock.o)
 
 .PHONY: all check clean lint sanitize
 
@@ -46,13 +47,17 @@ $(BUILD_DIR)/%.o: %.c
 
 $(BUILD_DIR)/offline_decode.o: override CPPFLAGS += $(ACARS_CFLAGS)
 
-$(MOCK_TEST): tests/test_live_ring.c $(BUILD_DIR)/fpga_ring.o $(BUILD_DIR)/live_ring.o $(BUILD_DIR)/offline_decode.o $(BUILD_DIR)/decode_worker.o $(BUILD_DIR)/feeder.o $(BUILD_DIR)/status.o
+$(MOCK_TEST): tests/test_live_ring.c $(BUILD_DIR)/fpga_ring.o $(BUILD_DIR)/live_ring.o $(BUILD_DIR)/offline_decode.o $(BUILD_DIR)/decode_worker.o $(BUILD_DIR)/feeder.o $(BUILD_DIR)/status.o $(BUILD_DIR)/pps_clock.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF "$@.d" -MT "$@" $(LDFLAGS) -I. -o "$@" $(filter %.c %.o,$^) $(ACARS_LIBS) -lm -lrt -pthread $(LDLIBS)
 
--include $(OBJECTS:.o=.d) $(MOCK_TEST).d
+$(PPS_TEST): tests/test_pps_clock.c $(BUILD_DIR)/pps_clock.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF "$@.d" -MT "$@" $(LDFLAGS) -I. -o "$@" $(filter %.c %.o,$^) -lm $(LDLIBS)
 
-check: $(DECODER) $(MOCK_TEST)
+-include $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d
+
+check: $(DECODER) $(MOCK_TEST) $(PPS_TEST)
 	$(TEST_RUNNER) "$(abspath $(MOCK_TEST))"
+	$(TEST_RUNNER) "$(abspath $(PPS_TEST))"
 	THAUMAS_TEST_DECODER="$(abspath $(DECODER))" THAUMAS_TEST_RUNNER="$(TEST_RUNNER)" $(PYTHON) -B -m unittest discover -s tests
 
 lint:
@@ -67,4 +72,4 @@ sanitize:
 	$(MAKE) check BUILD_DIR=build/sanitize CFLAGS='-O1 -g -std=c11 $(SANITIZE_FLAGS)' LDFLAGS='$(SANITIZE_FLAGS)'
 
 clean:
-	$(RM) $(DECODER) $(MOCK_TEST) $(OBJECTS) $(OBJECTS:.o=.d) $(MOCK_TEST).d
+	$(RM) $(DECODER) $(MOCK_TEST) $(PPS_TEST) $(OBJECTS) $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d
