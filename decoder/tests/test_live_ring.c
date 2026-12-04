@@ -852,6 +852,144 @@ static void test_feeder_detects_peer_close(void)
     free(text);
 }
 
+static int accept_within(int listener, int ms)
+{
+    struct pollfd ready = {.fd = listener, .events = POLLIN};
+    if (poll(&ready, 1, ms) != 1)
+        return -1;
+    return accept(listener, NULL, NULL);
+}
+
+static bool wait_for_stats(struct feeder *feeder, struct feed_stats *stats, int connected, uint64_t errors, int ms)
+{
+    const struct timespec step = {.tv_nsec = 50000000};
+    for (int waited = 0; waited <= ms; waited += 50) {
+        assert(feeder_snapshot(feeder, stats, 1, NULL) == 1);
+        if (stats->connected == connected && stats->errors == errors)
+            return true;
+        nanosleep(&step, NULL);
+    }
+    return false;
+}
+
+static struct feeder *tcp_feeder(uint16_t port, FILE *log)
+{
+    struct feeder_config config = {.count = 1, .cpu = -1, .log = log};
+    config.endpoints[0].kind = FEED_TOOLKIT_TCP;
+    strcpy(config.endpoints[0].host, "127.0.0.1");
+    config.endpoints[0].port = port;
+    struct feeder *feeder = feeder_start(&config);
+    assert(feeder);
+    return feeder;
+}
+
+/* The feeder connects at start without waiting for a block, notices a peer close while idle, and
+ * reconnects on its own timer (10 s after the last attempt), each logged once. */
+static void test_feeder_connects_and_reconnects_while_idle(void)
+{
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof address;
+    assert(listener >= 0);
+    assert(bind(listener, (struct sockaddr *)&address, sizeof address) == 0 && listen(listener, 2) == 0);
+    assert(getsockname(listener, (struct sockaddr *)&address, &size) == 0);
+    char *log = NULL;
+    size_t log_length = 0;
+    FILE *log_stream = open_memstream(&log, &log_length);
+    assert(log_stream);
+    struct feeder *feeder = tcp_feeder(ntohs(address.sin_port), log_stream);
+    int peer = accept_within(listener, 3000);
+    assert(peer >= 0);
+    struct feed_stats stats;
+    assert(wait_for_stats(feeder, &stats, 1, 0, 2000));
+    close(peer);
+    assert(wait_for_stats(feeder, &stats, 0, 1, 3000)); /* noticed at the next tick, no block lost */
+    peer = accept_within(listener, 12000);
+    assert(peer >= 0);
+    assert(wait_for_stats(feeder, &stats, 1, 1, 2000));
+    assert(stats.reconnects == 1 && stats.dropped == 0 && stats.sent == 0);
+    char *summary_text = NULL;
+    size_t length = 0;
+    FILE *summary = open_memstream(&summary_text, &length);
+    assert(summary);
+    feeder_stop(feeder, "test", summary);
+    feeder_free(feeder);
+    fclose(summary);
+    fclose(log_stream);
+    char expected[128];
+    snprintf(expected, sizeof expected, "feed: tcp:127.0.0.1:%u connected\n", (unsigned)ntohs(address.sin_port));
+    if (!strstr(log, expected) || !strstr(log, " connection lost (closed by the peer); retrying every 10 s") ||
+        !strstr(log, " connected after ") || !strstr(summary_text, "feed_connect_failures=0\n")) {
+        fprintf(stderr, "feeder idle reconnect:\n%s%s", log, summary_text);
+        abort();
+    }
+    free(log);
+    free(summary_text);
+    close(peer);
+    close(listener);
+}
+
+/* A refused first connect is logged once with its reason; blocks meanwhile are dropped at once; the
+ * timer connects once the peer listens, and the recovery line counts the drops. */
+static void test_feeder_logs_refused_connect(void)
+{
+    int probe = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof address;
+    assert(probe >= 0 && setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0);
+    assert(bind(probe, (struct sockaddr *)&address, sizeof address) == 0);
+    assert(getsockname(probe, (struct sockaddr *)&address, &size) == 0);
+    /* Bound, not listening: connects are refused until listen(). */
+    char *log = NULL;
+    size_t log_length = 0;
+    FILE *log_stream = open_memstream(&log, &log_length);
+    assert(log_stream);
+    struct feeder *feeder = tcp_feeder(ntohs(address.sin_port), log_stream);
+    struct feed_stats stats;
+    const struct timespec settle = {.tv_nsec = 300000000};
+    nanosleep(&settle, NULL);
+    struct feed_block block = {.block_end = true,
+                               .mode = '2',
+                               .block_id = 'A',
+                               .ack = '!',
+                               .tail = "N1",
+                               .label = "H1",
+                               .text = "X",
+                               .text_length = 1,
+                               .freq_hz = 1.62e9};
+    feeder_block(feeder, &block);
+    feeder_block(feeder, &block);
+    nanosleep(&settle, NULL);
+    assert(feeder_snapshot(feeder, &stats, 1, NULL) == 1);
+    assert(stats.connected == 0 && stats.dropped == 2 && stats.sent == 0);
+    assert(listen(probe, 1) == 0);
+    int peer = accept_within(probe, 12000);
+    assert(peer >= 0);
+    assert(wait_for_stats(feeder, &stats, 1, 0, 2000));
+    assert(stats.reconnects == 0); /* the first connection */
+    char *summary_text = NULL;
+    size_t length = 0;
+    FILE *summary = open_memstream(&summary_text, &length);
+    assert(summary);
+    feeder_stop(feeder, "test", summary);
+    feeder_free(feeder);
+    fclose(summary);
+    fclose(log_stream);
+    char first_connect[64]; /* the plain line is only for a first connect without failures */
+    snprintf(first_connect, sizeof first_connect, ":%u connected\n", (unsigned)ntohs(address.sin_port));
+    if (!strstr(log, " connect failed (connect: Connection refused); retrying every 10 s, blocks are dropped") ||
+        !strstr(log, " down (1 failed attempts, first: connect: Connection refused; 2 blocks dropped meanwhile)\n") ||
+        strstr(log, first_connect) ||
+        !strstr(summary_text, "feed_dropped=2 feed_held_no_time=0 feed_connect_failures=1\n")) {
+        fprintf(stderr, "feeder refused connect:\n%s%s", log, summary_text);
+        abort();
+    }
+    free(log);
+    free(summary_text);
+    close(peer);
+    close(probe);
+}
+
 struct slow_peer {
     int listener;
     volatile bool stop;
@@ -1104,6 +1242,8 @@ int main(int argc, char **argv)
     test_batch_faults_before_publish(true);
     test_worker_order_and_shutdown();
     test_feeder_detects_peer_close();
+    test_feeder_connects_and_reconnects_while_idle();
+    test_feeder_logs_refused_connect();
     test_feeder_tcp_socket_options();
     test_feeder_stop_deadline();
     test_status_registers_and_files();

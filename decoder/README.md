@@ -160,6 +160,13 @@ on the network. On exit, each endpoint reports `feed_sent`, `feed_dropped` (conn
 failure or queue overflow) and `feed_held_no_time` (discarded because the clock was not valid yet);
 TCP sockets use a 30 s user timeout and keepalive to detect dead connections.
 
+A TCP endpoint connects at start and, while it is down, retries every 10 s on a timer (never per
+message); a connection the server closed while idle is replaced before the next message needs it.
+Messages that arrive while it is down are dropped at once. Each outage is logged once each way, for
+example `feed: tcp:HOST:PORT connect failed (name lookup failed); retrying every 10 s, ...` and
+`feed: tcp:HOST:PORT connected after 40 s down (4 failed attempts, first: name lookup failed; 3 blocks
+dropped meanwhile)`; the exit summary adds `feed_connect_failures`.
+
 For a public aggregator such as airframes.io, use the host, port and station ID from its feeder
 documentation.
 

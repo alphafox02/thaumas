@@ -30,6 +30,7 @@ struct feeder_config {
     const char *sync_file; /* if set, it must exist for the clock to count as synced */
     unsigned queue;        /* messages; 0 = 1000 */
     int cpu;               /* pin the feeder thread; -1 = no pinning */
+    FILE *log;             /* TCP connect and connection-loss lines; NULL = stderr */
 };
 
 /* One validated ACARS block as received (toolkit format). Strings are NUL-terminated copies. */
@@ -71,7 +72,8 @@ struct feed_stats {
     const char *kind; /* "tcp", "udp" or "json-udp" */
     char target[80];  /* "host:port", truncated; '"', '\\' and control characters replaced by '?' */
     uint64_t sent, dropped, held_no_time, reconnects, errors;
-    int connected; /* TCP: 1 while a connection is open, else 0; UDP: -1 (connectionless) */
+    int connected; /* TCP: 1 while a connection is open, else 0; UDP: -1 (connectionless). Read first:
+                    * reconnects and errors include the change that set it. */
 };
 /* Fills up to max entries and returns how many; *queue_dropped (if not NULL) gets feed_queue_dropped. */
 unsigned feeder_snapshot(const struct feeder *feeder, struct feed_stats *out, unsigned max, uint64_t *queue_dropped);

@@ -27,6 +27,7 @@
 enum {
     DEFAULT_QUEUE = 1000,
     RECONNECT_SECONDS = 10,
+    SERVICE_MS = 1000, /* feeder thread tick while idle: TCP connect and peer-close checks */
     CONNECT_TIMEOUT_MS = 3000,
     SEND_TIMEOUT_S = 2,
     DNS_TIMEOUT_MS = 2000
@@ -47,8 +48,20 @@ struct endpoint {
     int fd;
     struct sockaddr_in address;
     bool resolved, connected_once, warned;
-    bool connected; /* __atomic: TCP socket open (status files) */
-    time_t last_attempt;
+    /* __atomic: TCP socket open (status files). Stored with release after the counters that go with
+     * the change (reconnects, errors), and read first with acquire by feeder_snapshot, so a snapshot
+     * that sees the new state also sees those counts. */
+    bool connected;
+    /* TCP, feeder thread only: last connect attempt (monotonic seconds, 0 = none yet); while down
+     * (after a failed first connect or a lost connection): since when, the attempts, the drop count
+     * when it went down and the first reason, for one log line each way. */
+    uint64_t last_attempt;
+    bool down;
+    uint64_t down_since, dropped_at_down;
+    unsigned down_attempts;
+    uint64_t connect_failures;
+    FILE *log; /* the feeder's log stream */
+    char down_reason[96];
     /* __atomic (COUNT): written by the feeder thread and, for dropped, by producers under the mutex;
      * read by the status thread through feeder_snapshot */
     uint64_t sent, errors, reconnects, dropped, held_no_time;
@@ -68,8 +81,8 @@ struct feeder {
     bool wants_blocks, wants_application; /* set at start: some endpoint takes that kind */
     pthread_t thread;
     pthread_mutex_t mutex;
-    pthread_cond_t ready;
-    bool stopping, started;
+    pthread_cond_t ready; /* CLOCK_MONOTONIC */
+    bool stopping, started, has_tcp;
     char station[64];
     char sync_file[256];
 };
@@ -311,7 +324,43 @@ static void tcp_close(struct endpoint *e)
     if (e->fd >= 0)
         close(e->fd);
     e->fd = -1;
-    __atomic_store_n(&e->connected, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->connected, false, __ATOMIC_RELEASE);
+}
+
+static uint64_t monotonic_seconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec;
+}
+
+/* One line when an endpoint goes down (the first failed connect, or a lost connection) and one when
+ * it connects again; nothing per attempt or per dropped block. */
+static void tcp_down(struct endpoint *e, const char *what, const char *reason)
+{
+    if (e->down)
+        return;
+    e->down = true;
+    e->down_since = monotonic_seconds();
+    e->dropped_at_down = LOAD(e->dropped);
+    e->down_attempts = 0;
+    snprintf(e->down_reason, sizeof e->down_reason, "%s", reason);
+    fprintf(e->log, "feed: tcp:%s:%u %s (%s); retrying every %d s, blocks are dropped until connected\n",
+            e->config.host, (unsigned)e->config.port, what, reason, RECONNECT_SECONDS);
+}
+
+static void tcp_lost(struct endpoint *e, const char *reason)
+{
+    COUNT(e->errors);
+    tcp_close(e);
+    tcp_down(e, "connection lost", reason);
+}
+
+static void tcp_connect_failed(struct endpoint *e, const char *reason)
+{
+    ++e->connect_failures;
+    tcp_down(e, e->connected_once ? "reconnect failed" : "connect failed", reason);
+    ++e->down_attempts;
 }
 
 bool feeder_tune_tcp_socket(int fd)
@@ -329,33 +378,56 @@ bool feeder_tune_tcp_socket(int fd)
     return ok;
 }
 
-/* At most one attempt per RECONNECT_SECONDS, with a 3 s connect timeout; then feeder_tune_tcp_socket. */
-static void tcp_connect(struct endpoint *e, time_t now)
+/* At most one attempt per RECONNECT_SECONDS (monotonic), with a 3 s connect timeout; then
+ * feeder_tune_tcp_socket. Called for each block and by the feeder thread's idle tick. */
+static void tcp_connect(struct endpoint *e)
 {
+    uint64_t now = monotonic_seconds() + 1; /* + 1: 0 means no attempt yet */
     if (e->fd >= 0 || (e->last_attempt && now - e->last_attempt < RECONNECT_SECONDS))
         return;
     e->last_attempt = now;
-    if (!resolve(e))
+    if (!resolve(e)) {
+        tcp_connect_failed(e, "name lookup failed");
         return;
+    }
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0)
+    if (fd < 0) {
+        tcp_connect_failed(e, "no socket");
         return;
+    }
     int r = connect(fd, (struct sockaddr *)&e->address, sizeof e->address);
-    if (r < 0 && errno == EINPROGRESS && wait_fd(fd, POLLOUT, CONNECT_TIMEOUT_MS) > 0) {
-        int error = 0;
+    int error = r < 0 ? errno : 0;
+    if (r < 0 && errno == EINPROGRESS) {
+        int ready = wait_fd(fd, POLLOUT, CONNECT_TIMEOUT_MS);
         socklen_t size = sizeof error;
-        r = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0 ? 0 : -1;
+        if (ready <= 0)
+            error = ETIMEDOUT;
+        else if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0)
+            error = errno;
+        r = error ? -1 : 0;
     }
     if (r < 0) {
+        char reason[80];
+        snprintf(reason, sizeof reason, "connect: %s", strerror(error));
         close(fd);
+        tcp_connect_failed(e, reason);
         return;
     }
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     feeder_tune_tcp_socket(fd); /* best effort: a missing option only weakens dead-peer detection */
     e->fd = fd;
-    __atomic_store_n(&e->connected, true, __ATOMIC_RELAXED);
     if (e->connected_once)
         COUNT(e->reconnects);
+    __atomic_store_n(&e->connected, true, __ATOMIC_RELEASE);
+    if (e->down)
+        fprintf(e->log,
+                "feed: tcp:%s:%u connected after %" PRIu64 " s down (%u failed attempts, first: %s; %" PRIu64
+                " blocks dropped meanwhile)\n",
+                e->config.host, (unsigned)e->config.port, monotonic_seconds() - e->down_since, e->down_attempts,
+                e->down_reason, LOAD(e->dropped) - e->dropped_at_down);
+    else if (!e->connected_once)
+        fprintf(e->log, "feed: tcp:%s:%u connected\n", e->config.host, (unsigned)e->config.port);
+    e->down = false;
     e->connected_once = true;
 }
 
@@ -380,13 +452,11 @@ static bool tcp_peer_closed(int fd)
     return false;
 }
 
-static void send_tcp(struct endpoint *e, const struct buffer *line, time_t now)
+static void send_tcp(struct endpoint *e, const struct buffer *line)
 {
-    if (e->fd >= 0 && tcp_peer_closed(e->fd)) {
-        COUNT(e->errors);
-        tcp_close(e);
-    }
-    tcp_connect(e, now);
+    if (e->fd >= 0 && tcp_peer_closed(e->fd))
+        tcp_lost(e, "closed by the peer");
+    tcp_connect(e);
     if (e->fd < 0) {
         COUNT(e->dropped);
         return;
@@ -397,9 +467,10 @@ static void send_tcp(struct endpoint *e, const struct buffer *line, time_t now)
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0) {
-            COUNT(e->errors);
+            char reason[80];
+            snprintf(reason, sizeof reason, "send: %s", n < 0 ? strerror(errno) : "nothing sent");
             COUNT(e->dropped);
-            tcp_close(e);
+            tcp_lost(e, reason);
             return;
         }
         done += (size_t)n;
@@ -486,7 +557,7 @@ static void deliver(struct feeder *feeder, struct message *m)
             continue;
         }
         if (e->config.kind == FEED_TOOLKIT_TCP) {
-            send_tcp(e, &line, now);
+            send_tcp(e, &line);
         } else {
             send_udp(e, &line);
         }
@@ -501,16 +572,46 @@ static uint64_t monotonic_ms(void)
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
+/* Idle tick (feeder thread, mutex not held): TCP endpoints connect without waiting for a block,
+ * and a connection the peer closed is noticed and replaced before the next block needs it. */
+static void service_tcp(struct feeder *feeder)
+{
+    for (unsigned i = 0; i < feeder->config.count; ++i) {
+        struct endpoint *e = &feeder->endpoints[i];
+        if (e->config.kind != FEED_TOOLKIT_TCP)
+            continue;
+        if (e->fd >= 0 && tcp_peer_closed(e->fd))
+            tcp_lost(e, "closed by the peer");
+        tcp_connect(e);
+    }
+}
+
 static void *run(void *data)
 {
     struct feeder *feeder = data;
     /* Below decoder priority; pinned by feeder_start. */
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
-    uint64_t deadline = 0; /* set when the stop request is first seen */
+    uint64_t deadline = 0;     /* set when the stop request is first seen */
+    uint64_t next_service = 0; /* monotonic ms: the first tick is at once (connect at start) */
     pthread_mutex_lock(&feeder->mutex);
     for (;;) {
-        while (!feeder->count && !feeder->stopping)
-            pthread_cond_wait(&feeder->ready, &feeder->mutex);
+        while (!feeder->count && !feeder->stopping) {
+            if (!feeder->has_tcp) {
+                pthread_cond_wait(&feeder->ready, &feeder->mutex);
+                continue;
+            }
+            uint64_t now = monotonic_ms();
+            if (now >= next_service) {
+                pthread_mutex_unlock(&feeder->mutex);
+                service_tcp(feeder);
+                pthread_mutex_lock(&feeder->mutex);
+                next_service = monotonic_ms() + SERVICE_MS;
+                continue;
+            }
+            struct timespec until = {.tv_sec = (time_t)(next_service / 1000),
+                                     .tv_nsec = (long)(next_service % 1000) * 1000000};
+            pthread_cond_timedwait(&feeder->ready, &feeder->mutex, &until);
+        }
         if (!feeder->count)
             break;
         bool stopping = feeder->stopping;
@@ -571,14 +672,20 @@ struct feeder *feeder_start(const struct feeder_config *config)
     feeder->config.station = NULL;
     feeder->config.sync_file = NULL;
     for (unsigned i = 0; i < config->count; ++i) {
-        feeder->endpoints[i] = (struct endpoint){.config = config->endpoints[i], .fd = -1};
+        feeder->endpoints[i] =
+            (struct endpoint){.config = config->endpoints[i], .fd = -1, .log = config->log ? config->log : stderr};
         if (config->endpoints[i].kind == FEED_APPLICATION_UDP)
             feeder->wants_application = true;
         else
             feeder->wants_blocks = true;
+        feeder->has_tcp |= config->endpoints[i].kind == FEED_TOOLKIT_TCP;
     }
     pthread_mutex_init(&feeder->mutex, NULL);
-    pthread_cond_init(&feeder->ready, NULL);
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+    pthread_cond_init(&feeder->ready, &attributes);
+    pthread_condattr_destroy(&attributes);
     if (pthread_create(&feeder->thread, NULL, run, feeder) != 0) {
         free(feeder->queue);
         free(feeder);
@@ -660,13 +767,14 @@ void feeder_stop(struct feeder *feeder, const char *command, FILE *summary)
         struct endpoint *e = &feeder->endpoints[i];
         fprintf(summary,
                 "%s: feed_endpoint=%u kind=%s target=%s:%u feed_sent=%" PRIu64 " feed_send_errors=%" PRIu64
-                " feed_reconnects=%" PRIu64 " feed_dropped=%" PRIu64 " feed_held_no_time=%" PRIu64 "\n",
+                " feed_reconnects=%" PRIu64 " feed_dropped=%" PRIu64 " feed_held_no_time=%" PRIu64
+                " feed_connect_failures=%" PRIu64 "\n",
                 command, i, kinds[e->config.kind], e->config.host, (unsigned)e->config.port, e->sent, e->errors,
-                e->reconnects, e->dropped, e->held_no_time);
+                e->reconnects, e->dropped, e->held_no_time, e->connect_failures);
         if (e->fd >= 0)
             close(e->fd);
         e->fd = -1;
-        __atomic_store_n(&e->connected, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&e->connected, false, __ATOMIC_RELEASE);
     }
 }
 
@@ -697,12 +805,13 @@ unsigned feeder_snapshot(const struct feeder *feeder, struct feed_stats *out, un
         for (char *c = s->target; *c; ++c)
             if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20 || (unsigned char)*c >= 0x7f)
                 *c = '?';
+        /* connected first (acquire): the counters below are at least as new as that state */
+        s->connected = e->config.kind == FEED_TOOLKIT_TCP ? __atomic_load_n(&e->connected, __ATOMIC_ACQUIRE) : -1;
         s->sent = LOAD(e->sent);
         s->dropped = LOAD(e->dropped);
         s->held_no_time = LOAD(e->held_no_time);
         s->reconnects = LOAD(e->reconnects);
         s->errors = LOAD(e->errors);
-        s->connected = e->config.kind == FEED_TOOLKIT_TCP ? __atomic_load_n(&e->connected, __ATOMIC_RELAXED) : -1;
     }
     return count;
 }
