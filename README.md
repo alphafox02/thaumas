@@ -8,6 +8,8 @@ the whole band at 12.5 MS/s, and the ARM processor next to it decodes them on th
 - ACARS over Iridium, with multi-block messages joined, and application decoding through
   [libacars](https://github.com/szpajder/libacars) (ADS-C, CPDLC, MIAM and the rest);
 - feeds to aggregators such as airframes.io or acarshub, a status page and status files.
+- optional GPS PPS input: receive times accurate to about a microsecond, and a system clock steered
+  to GPS.
 
 It runs from the SD card, needs no PC once configured, and draws a few watts.
 
@@ -77,7 +79,7 @@ you built yourself) and what survives a reboot: [docs/UPDATING.md](docs/UPDATING
   communications that were not meant for the public. You are responsible for how you use this.
 - **Antenna power.** Pluto-class boards, the PlutoSky included, put no DC power on the antenna
   port. An active antenna (most Iridium patches have an LNA built in) needs an external bias-T
-  between the board and the antenna.
+  between the board and the antenna: [docs/ANTENNA_POWER.md](docs/ANTENNA_POWER.md).
 
 ## Contributing
 

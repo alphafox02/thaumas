@@ -5,9 +5,10 @@ which USB port), it points to your board's page in `boards/`.
 
 You need: the board, an L-band antenna for 1616–1626.5 MHz (an Iridium patch or similar, with an LNA
 if the cable is long), an external bias-T if the antenna is active (Pluto-class boards don't power the
-antenna port), a microSD card (any size: the files take about 25 MB), USB cables as your board's page describes (on
-the PlutoSky: one for power, one for the USB network during setup), and for normal use an Ethernet
-cable to your router.
+antenna port; see [ANTENNA_POWER.md](ANTENNA_POWER.md)), a microSD card (any size: the files take
+about 25 MB), USB cables as your board's page describes (on the PlutoSky: one for power, one for the
+USB network during setup), and for normal use an Ethernet cable to your router. A GPS module with a
+1 PPS output is optional: see your board's page.
 
 ## 1. Prepare the SD card
 

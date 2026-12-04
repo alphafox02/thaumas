@@ -1,6 +1,16 @@
 # Changelog
 
-## v0.1 (unreleased)
+## v0.2 (2026-12-04)
+
+- Optional GPS PPS input: decoded frames and messages get receive times accurate to about a
+  microsecond, and the board steers its system clock to GPS. The status page shows the pulses, the
+  radio oscillator's error measured against GPS and the system clock's offset.
+- TCP feeds such as airframes.io connect when the decoder starts and retry every 10 s while down,
+  instead of waiting for the first message; each outage is logged once, with its reason.
+- Guide for powering an active antenna (docs/ANTENNA_POWER.md); notes on moving a card to a new
+  release (docs/UPDATING.md).
+
+## v0.1 (2026-12-02)
 
 First public release, for the OpenSourceSDRLab PlutoSky 7020 R1.
 

@@ -14,6 +14,14 @@ reboot.** Only the SD card is permanent:
 At boot, `iri/autorun.sh` copies the programs from `SD:/iri/` to `/tmp` and starts them from there. So
 to change anything for good, change it on the card.
 
+## Moving to a new release
+
+Copy everything in the new release's `sd/` folder over the card, **except `iri/iri.conf`**: that file
+holds your settings, and the one in the release is the blank template. The password (`iri/root.shadow`),
+SSH host key and Ethernet address (`iri/eth_mac`) are not in releases, so they stay as they are. Then
+put the card back and power on. If you did copy `iri.conf` over, enter the settings again on the web
+page.
+
 ## Replacing the decoder with one you built
 
 Either take the card out and copy your binary to `iri/decoder` on a PC, or do it over SSH:
