@@ -254,13 +254,13 @@ case "$1" in
   capture-off) devmem 0x43C10008 32 0; echo "capture off (radio still tuned)" ;;
   ntp-now) load; [ -n "$NTP" ] || { echo "no NTP server set"; exit 1; }
            t=$(ntp_target "$NTP"); [ -n "$t" ] || { echo "cannot resolve $NTP"; exit 1; }
-           /tmp/iri_sntp -r 3 "$t" ;;
+           /tmp/iri_sntp -r 3 -k /tmp/iri_pps_clock "$t" ;;
   ntp-loop) load; [ -n "$NTP" ] || exit 0       # in the background: retry every 10 s until the first good sync
            alive $NTP_PID && { echo "ntp: already running"; exit 0; }   # (the network may come up later), then every
            [ -x /tmp/iri_sntp ] || { cp "$SD/iri/iri_sntp" /tmp/iri_sntp && chmod +x /tmp/iri_sntp; }   # NTP_EVERY s;
            (                                         # settings are re-read each round, so changes apply
              until load; [ -n "$NTP" ] && t=$(ntp_target "$NTP") && [ -n "$t" ] && /tmp/iri_sntp -r 2 "$t" > /tmp/iri_sntp.log 2>&1; do sleep 10; done
-             while load; sleep $NTP_EVERY; do [ -n "$NTP" ] || continue; t=$(ntp_target "$NTP"); [ -n "$t" ] && /tmp/iri_sntp -r 3 "$t" > /tmp/iri_sntp.log 2>&1; done
+             while load; sleep $NTP_EVERY; do [ -n "$NTP" ] || continue; t=$(ntp_target "$NTP"); [ -n "$t" ] && /tmp/iri_sntp -r 3 -k /tmp/iri_pps_clock "$t" > /tmp/iri_sntp.log 2>&1; done
            ) > /dev/null 2>&1 &
            echo $! > $NTP_PID
            echo "ntp: background sync to $NTP started" ;;

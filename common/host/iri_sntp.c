@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 CEMAXECUTER LLC
 /* iri_sntp: minimal SNTP client (RFC 4330) for the PlutoSky, which has no NTP daemon.
- *   iri_sntp [-n] [-t timeout_ms] [-r retries] [-s samples] [-m marker] host[:port]
+ *   iri_sntp [-n] [-t timeout_ms] [-r retries] [-s samples] [-m marker] [-k pps_file] host[:port]
  * After a successful clock set it writes the marker file (default /tmp/iri_time_synced):
  * one line "<unix time> <offset s> <server> sntp", replaced atomically.  A feeder may send
  * only while that file exists (the board has no RTC; the clock starts at 1970).
@@ -10,7 +10,9 @@
  * timestamp, non-zero receive and transmit times; `retries` extra tries for lost or bad ones), keeps
  * the one with the shortest round trip, computes offset = ((t2-t1)+(t3-t4))/2 and sets the clock with
  * settimeofday (unless -n), refusing a time before 2026 or past what time_t holds.  The round trip is
- * timed with the monotonic clock.  Exit 0 on success.  Prints offset and round-trip delay. */
+ * timed with the monotonic clock.  Exit 0 on success.  Prints offset and round-trip delay.
+ * -k: while pps_file was written in the last 5 s, the clock is being steered to a GPS PPS, which is
+ * more accurate than SNTP: the clock is then set only if it is 0.4 s or more from the server's time. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,7 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <poll.h>
@@ -27,7 +30,7 @@
 #define NTP_UNIX_DELTA 2208988800LL
 #define EARLIEST_UNIX  1767225600.0 /* 2026-01-01: a server that says earlier is wrong */
 
-static const char usage[] = "usage: iri_sntp [-n] [-t ms] [-r n] [-s samples] [-m marker] host[:port]\n";
+static const char usage[] = "usage: iri_sntp [-n] [-t ms] [-r n] [-s samples] [-m marker] [-k pps_file] host[:port]\n";
 
 /* Whole decimal number in [lo, hi], or -1 (atoi would quietly turn "abc" into 0). */
 static long number(const char *text, long lo, long hi)
@@ -78,8 +81,8 @@ static double get_ts(const uint8_t *p)
 int main(int argc, char **argv)
 {
     int set = 1, tmo = 1500, retries = 3, samples = 4, c;
-    const char *marker = "/tmp/iri_time_synced";
-    while ((c = getopt(argc, argv, "nt:r:m:s:")) != -1) {
+    const char *marker = "/tmp/iri_time_synced", *pps = NULL;
+    while ((c = getopt(argc, argv, "nt:r:m:s:k:")) != -1) {
         switch (c) {
         case 'n':
             set = 0;
@@ -95,6 +98,9 @@ int main(int argc, char **argv)
             break;
         case 'm':
             marker = optarg;
+            break;
+        case 'k':
+            pps = optarg;
             break;
         default:
             tmo = -1;
@@ -178,6 +184,11 @@ int main(int argc, char **argv)
         int stratum = best_stratum;
         printf("server %s:%s stratum %d offset %+.6f s delay %.6f s (best of %d)\n", host, port, stratum, off, dly,
                good);
+        struct stat st;
+        if (set && pps && stat(pps, &st) == 0 && time(NULL) - st.st_mtime <= 5 && off > -0.4 && off < 0.4) {
+            printf("clock steered by PPS: not set\n");
+            set = 0;
+        }
         if (set) {
             double t = now_d() + off;
             double latest = sizeof(time_t) == 4 ? 2147483647.0 : 9.0e18;

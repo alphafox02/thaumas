@@ -86,6 +86,8 @@ sleep 3
 [ -n "$TRIM" ] && /tmp/iri_ring trim $TRIM
 /tmp/iri_ring auto
 sleep 1; /tmp/iri_ring info
+# GPS PPS, if one is connected: steer the system clock to it once network time has named the second
+/tmp/iri_ring ppsclock > /tmp/iri_ppsclock.log 2>&1 < /dev/null &
 # settings tool + web page (busybox httpd from the stock firmware serves /www; costs nothing unless opened)
 cp $IRI/iri_cfg.sh /tmp/iri_cfg.sh 2>/dev/null && chmod +x /tmp/iri_cfg.sh
 if [ -f $IRI/iri.cgi ]; then mkdir -p /www/cgi-bin && cp $IRI/iri.cgi /www/cgi-bin/iri.cgi && chmod +x /www/cgi-bin/iri.cgi; fi
