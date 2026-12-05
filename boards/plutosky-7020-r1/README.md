@@ -31,30 +31,48 @@ only power is needed.
 
 An L-band antenna on RX1. The board has no antenna power, so an active antenna needs an external
 bias-T between RX1 and the antenna. To power the bias-T from the board, use header JP5: hole 1 is
-+5 V, hole 2 or 20 ground (how to find hole 1: see GPS PPS below). Put a fuse in the 5 V lead; see
++5 V, hole 2 or 20 ground (how to find hole 1: see GPS below). Put a fuse in the 5 V lead; see
 [ANTENNA_POWER.md](../../docs/ANTENNA_POWER.md) for this and the simpler option of a second USB supply.
 
-## GPS PPS (optional)
+## GPS (optional)
 
-The FPGA counts the pulses of a GPS module's 1 PPS output on header JP5. With the board's antenna
-ports to the left and looking down at it, hole 1 (square pad) is at the right end of the top row and
-hole 2 is below it; the numbers run to the left, odd on top, even below.
+A GPS module with a 1 PPS output and a 3.3 V serial TX line (a u-blox NEO-6M/7M board, for example)
+connects to header JP5. With the board's antenna ports to the left and looking down at it, hole 1
+(square pad) is at the right end of the top row and hole 2 is below it; the numbers run to the left,
+odd on top, even below.
 
 | GPS module | JP5 hole |
 |---|---|
 | PPS | 7 (3.3 V input) |
+| TX | 9 (3.3 V input; release v0.3 or later) |
+| RX | not connected |
 | VCC | 3 (+3.3 V; hole 1 is +5 V, hole 5 is +1.8 V) |
 | GND | 2 or 20 |
 
-Holes 4 to 18 are 1.8 V lines: keep 3.3 V signals off them. Don't connect the module's own USB port
-while it is powered from the board. With pulses arriving, the status page shows
-`pps: ok, <pulses>, clock <error> ppm`, the board oscillator's error measured against GPS.
+![GPS module wiring to header JP5](gps_wiring.png)
 
-Once network time has set the clock, the board steers its system clock to the pulses: network time
-says which second it is, the pulse says exactly where that second starts. The status page then shows
-`system clock vs GPS: <offset> us ..., steered by PPS`, normally within a microsecond, and the hourly
-network-time sync leaves the clock alone. If the pulses stop, the clock keeps running at its corrected
-rate and network time takes over again. Without a GPS nothing changes.
+Holes 4 to 18 are 1.8 V lines: keep 3.3 V signals off them. Don't connect the module's own USB port
+while it is powered from the board. PPS alone is enough for accurate receive times; TX adds the
+module's fix status, time and position. The serial line runs at 9600 baud, the default of these
+modules.
+
+With pulses arriving, the status page shows `pps: ok, <pulses>, clock <error> ppm`, the board
+oscillator's error measured against GPS. With TX wired it also shows
+`gps: 3D fix, <n> satellites, <date> <time> UTC` and the position, or `gps: no fix`, or
+`gps: no serial data` if nothing arrives on hole 9.
+
+Once the clock is set, the board steers its system clock to the pulses: network time (or, with TX
+wired and no network time, the GPS) says which second it is, the pulse says exactly where that second
+starts. The status page then shows `system clock vs GPS: <offset> us ..., steered by PPS`, normally
+within a microsecond, and the hourly network-time sync leaves the clock alone. If the pulses stop, the
+clock keeps running at its corrected rate and network time takes over again. With TX wired, steering
+also pauses while the GPS reports no fix, since its pulses then come from its own oscillator. Without
+a GPS nothing changes.
+
+When network time set the clock, it keeps naming the second, and a GPS that disagrees by whole
+seconds is only reported (`gps: its time differs ...`): a GPS can give UTC a few seconds off after a
+cold start, until it has received the current leap-second count. With no network time, the GPS sets
+the clock and feeds can send without a network time server.
 
 ## Firmware variants
 

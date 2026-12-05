@@ -33,6 +33,22 @@ accesses.
 
 Other registers hold capture settings that the bitstream sets at power-up; a reader does not need them.
 
+### GPS serial input
+
+Bitstreams from release v0.3 on also receive a GPS module's serial output (NMEA, 8 data bits, no
+parity, 1 stop bit) on header JP5 pin 9 of the PlutoSky R1. In older bitstreams `GPS_CFG` reads
+`0xDEADBEEF`; the interface version stays 4.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| 0x84 | GPS_RX | RO | Reading takes one byte: bits 7:0 the byte, bit 8 set if there was one, bits 26:16 the bytes waiting before this read. Only one program may read it; on the board that is `iri_ring ppsclock`. |
+| 0x88 | GPS_STAT | RO | Bit 0 line level, bit 1 line seen high, bit 2 line seen low, bits 15:8 framing errors, bits 23:16 bytes lost because nobody read them (both stop at 255) |
+| 0x8C | GPS_CFG | RW | Bits 15:0 bit time in 100 MHz clocks (default 10417, 9600 baud). Writing bit 31 set empties the buffer and clears the counters. Bits 17:16 select the input; leave them 0 (pin 9). |
+| 0x90 | GPS_BYTES | RO | Bytes received |
+
+The buffer holds 1024 bytes, about two seconds of a typical module's output, so read it at least once
+a second. `iri_ring ppsclock` keeps the GPS state in `/tmp/iri_gps` and `iri_ring info` shows it.
+
 ## Time base
 
 All indices count samples at 12.5 MS/s ("ticks", 80 ns). Sample indices restart when the epoch changes.
