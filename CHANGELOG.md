@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3 (2026-12-05)
+
+- Optional GPS serial input (new bitstream): with the module's TX on JP5 pin 9 the board reads its
+  NMEA output. Clock steering pauses while the GPS reports no fix, the GPS sets the clock when there
+  is no network time, and the status page shows the fix, satellites, GPS time and position.
+- Clock steering measures the clock rate again when something steps the clock during or after the
+  measurement, instead of locking to a wrong rate.
+- The settings page no longer says a TCP feed waits for the first message.
+
 ## v0.2 (2026-12-04)
 
 - Optional GPS PPS input: decoded frames and messages get receive times accurate to about a

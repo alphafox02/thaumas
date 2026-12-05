@@ -16,11 +16,11 @@ to change anything for good, change it on the card.
 
 ## Moving to a new release
 
-Copy everything in the new release's `sd/` folder over the card, **except `iri/iri.conf`**: that file
-holds your settings, and the one in the release is the blank template. The password (`iri/root.shadow`),
-SSH host key and Ethernet address (`iri/eth_mac`) are not in releases, so they stay as they are. Then
-put the card back and power on. If you did copy `iri.conf` over, enter the settings again on the web
-page.
+Copy everything in the new release's `sd/` folder over the card, including the bitstream
+(`iri.bit.bin`), **except `iri/iri.conf`**: that file holds your settings, and the one in the release
+is the blank template. The password (`iri/root.shadow`), SSH host key and Ethernet address
+(`iri/eth_mac`) are not in releases, so they stay as they are. Then put the card back and power on. If
+you did copy `iri.conf` over, enter the settings again on the web page.
 
 ## Replacing the decoder with one you built
 
