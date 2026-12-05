@@ -114,7 +114,7 @@ $CFG get | while IFS='=' read -r k v; do
     GAIN) h="RX gain, dB (0-73), applied at once" ;;
     TRIM) h="trim: on / off, shortens long bursts when the ring fills (restarts capture briefly)" ;;
     STATION) h="station ID for feeds" ;;
-    FEED[1-4]) h="feed endpoint: tcp:feed.airframes.io:5590 or udp:HOST:5558 (acarshub). At most 4 feeds in total, FEED_JSON included. A TCP feed connects when the first message is sent." ;;
+    FEED[1-4]) h="feed endpoint: tcp:feed.airframes.io:5590 or udp:HOST:5558 (acarshub). At most 4 feeds in total, FEED_JSON included. A TCP feed connects at start and retries every 10 s while down." ;;
     FEED_JSON) h="application JSON: udp:HOST:PORT" ;;
     NTP) h="time server, name or IP[:port], e.g. pool.ntp.org (applied at once)" ;;
     NTP_EVERY) h="NTP resync period, s (60 or more)" ;;
