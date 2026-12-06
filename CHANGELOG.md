@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4 (2026-12-06)
+
+- Decoder: the pieces of a message are usually one 90 ms slot apart but can be several slots apart,
+  and those messages were dropped at reassembly. They are now joined, up to 16 slots apart.
+- Decoder: the application JSON feed (`--feed-json`) also sends a multi-block message that never got
+  its final block, as its joined text with `"more":true` and `"reassembly":"in progress"`. The
+  other feeds already sent its blocks.
+- Decoder: after a lost feed connection, the line logged when it is back names the loss and the
+  first failed reconnect's reason.
+
 ## v0.3 (2026-12-05)
 
 - Optional GPS serial input (new bitstream): with the module's TX on JP5 pin 9 the board reads its
