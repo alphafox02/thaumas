@@ -65,6 +65,7 @@ struct sbd_reassembly {
     uint64_t transport_rejected;
     uint64_t expired;
     uint64_t segments_joined;
+    uint64_t fragments_after_gap; /* fragments joined to their message more than one slot after the last */
     uint64_t segments_expired;
     uint64_t segment_orphans;
     uint64_t acars_chains_complete;

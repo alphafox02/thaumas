@@ -1283,6 +1283,91 @@ static void test_ladder_history_bounded(void)
     free(text);
 }
 
+/* A downlink fragment of MESSAGE (bytes FIRST to FIRST + LENGTH), SLOTS slots after BASE. */
+static void feed_piece(struct sbd_reassembly *state, const uint8_t *message, size_t first, size_t length, uint64_t base,
+                       uint64_t slots, double carrier_hz, bool more)
+{
+    unsigned sequence = (unsigned)(first / IDA_PAYLOAD_BYTES) & 7u;
+    struct ida_fragment fragment = {
+        .header = 0x20000u | (more ? 1u : 0u) << 16 | sequence << 12 | (uint32_t)length << 4,
+        .length = length,
+        .sequence = sequence,
+        .continuation = more,
+    };
+    memcpy(fragment.payload, message + first, length);
+    struct ida_origin origin = {.sync_index = base + slots * 1125000, .epoch = 7, .carrier_offset_hz = carrier_hz};
+    consume_ida_fragment(state, &fragment, &origin, 0, NULL, true);
+}
+
+/* Downlink SBD envelope announcing DATA bytes, then a byte pattern. */
+static size_t make_sbd(uint8_t *message, uint8_t data, uint8_t fill)
+{
+    const uint8_t envelope[] = {0x76, 0x08, 0x26, 0, 0, 1, 0, 0, 0, 0x10, data, 1};
+    memcpy(message, envelope, sizeof envelope);
+    memset(message + sizeof envelope, fill, data);
+    return sizeof envelope + data;
+}
+
+static void test_fragment_spacing(void)
+{
+    const uint64_t second = 12500000;
+    uint8_t one[SBD_MESSAGE_BYTES], two[SBD_MESSAGE_BYTES], long_message[SBD_MESSAGE_BYTES];
+    size_t one_length = make_sbd(one, 28, 0x41), two_length = make_sbd(two, 28, 0x42);
+    struct sbd_reassembly state = {0};
+    int stdout_copy = dup(STDOUT_FILENO);
+    assert(stdout_copy >= 0 && freopen("/dev/null", "w", stdout)); /* sbd_only prints the messages */
+
+    /* Two messages start in one slot on one carrier: a second piece equally close to both is ambiguous. */
+    feed_piece(&state, one, 0, 20, 10 * second, 0, 0, true);
+    feed_piece(&state, two, 0, 20, 10 * second, 0, 500, true);
+    feed_piece(&state, one, 20, one_length - 20, 10 * second, 2, 0, false);
+    assert(state.transport_rejected == 1 && state.completed == 0);
+
+    /* Pieces 16 slots apart join; 17 slots apart the message has expired. */
+    feed_piece(&state, one, 0, 20, 20 * second, 0, 0, true);
+    feed_piece(&state, one, 20, one_length - 20, 20 * second, 16, 0, false);
+    assert(state.completed == 1 && state.fragments_after_gap == 1);
+    feed_piece(&state, two, 0, 20, 30 * second, 0, 0, true);
+    feed_piece(&state, two, 20, two_length - 20, 30 * second, 17, 0, false);
+    assert(state.completed == 1 && state.expired == 1);
+
+    /* A long message waits for its ninth piece (sequence 0 again) when another message starts on
+     * its carrier 3 slots later: the start opens its own message, and both complete. */
+    size_t long_length = make_sbd(long_message, 160, 0x43);
+    for (size_t at = 0; at < 8 * (size_t)IDA_PAYLOAD_BYTES; at += IDA_PAYLOAD_BYTES)
+        feed_piece(&state, long_message, at, 20, 40 * second, at / IDA_PAYLOAD_BYTES, 0, true);
+    feed_piece(&state, one, 0, 20, 40 * second, 10, 0, true);
+    feed_piece(&state, long_message, 160, long_length - 160, 40 * second, 11, 0, false);
+    feed_piece(&state, one, 20, one_length - 20, 40 * second, 12, 0, false);
+    assert(state.completed == 3 && state.transport_rejected == 1 && state.fragments_after_gap == 3);
+
+    /* Crossed messages of different lengths: each last piece goes to the message it fits, not the closer one. */
+    uint8_t short_message[SBD_MESSAGE_BYTES];
+    size_t short_length = make_sbd(short_message, 20, 0x44);
+    feed_piece(&state, one, 0, 20, 50 * second, 0, 0, true);
+    feed_piece(&state, short_message, 0, 20, 50 * second, 1, 0, true);
+    feed_piece(&state, one, 20, one_length - 20, 50 * second, 2, 0, false);
+    feed_piece(&state, short_message, 20, short_length - 20, 50 * second, 3, 0, false);
+    assert(state.completed == 5 && state.transport_rejected == 1);
+    release_sbd(&state);
+
+    /* A full table: a message waiting over a slot makes room for a new one; fresher ones do not. */
+    struct sbd_reassembly full = {0};
+    const size_t slots = sizeof full.pending / sizeof full.pending[0];
+    for (size_t i = 0; i < slots; ++i)
+        feed_piece(&full, one, 0, 20, 60 * second, 0, 5000.0 * (double)i, true);
+    feed_piece(&full, two, 0, 20, 60 * second, 1, -5000, true);
+    assert(full.overflow == 1 && full.expired == 0);
+    feed_piece(&full, two, 0, 20, 60 * second, 2, -5000, true);
+    assert(full.overflow == 1 && full.expired == 1);
+    feed_piece(&full, two, 20, two_length - 20, 60 * second, 4, -5000, false);
+    assert(full.completed == 1);
+
+    fflush(stdout);
+    assert(dup2(stdout_copy, STDOUT_FILENO) == STDOUT_FILENO && close(stdout_copy) == 0);
+    release_sbd(&full);
+}
+
 int main(int argc, char **argv)
 {
     test_wrap_and_copy();
@@ -1309,6 +1394,7 @@ int main(int argc, char **argv)
     test_feeder_stop_deadline();
     test_status_registers_and_files();
     test_ladder_history_bounded();
+    test_fragment_spacing();
     for (int i = 1; i < argc; ++i)
         test_saved_parity(argv[i]);
     puts("live ring mock tests passed");

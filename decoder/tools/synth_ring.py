@@ -242,13 +242,17 @@ class Ring:
         self.end_tick = max(self.end_tick, start_tick + len(samples) * ADC_TICKS_PER_SAMPLE)
         return burst_id, slot, frame_start_tick
 
-    def fragments(self, message, start_tick, uplink=False, segment=False, **burst_options):
-        """An SBD message as IDA fragments, one slot apart; returns the burst IDs."""
+    def fragments(self, message, start_tick, uplink=False, segment=False, gaps=(), **burst_options):
+        """An SBD message as IDA fragments, one slot apart, or GAPS[n] slots between fragments n and
+        n + 1 where given; returns the burst IDs."""
         parts = [message[i:i + 20] for i in range(0, len(message), 20)]
         ids = []
+        tick = start_tick
         for n, part in enumerate(parts):
+            if n:
+                tick += (gaps[n - 1] if n - 1 < len(gaps) else 1) * SLOT_TICKS
             bits = ida_frame(part, n % 8, n < len(parts) - 1, uplink=uplink, segment=segment)
-            ids.append(self.burst(bits, start_tick + n * SLOT_TICKS, uplink=uplink, **burst_options)[0])
+            ids.append(self.burst(bits, tick, uplink=uplink, **burst_options)[0])
         return ids
 
     def downlink_message(self, payload, start_tick, **burst_options):

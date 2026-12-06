@@ -1927,8 +1927,9 @@ static int replay_records(int input, const struct replay_options *options)
                 replay.sbd.uplink_envelope_near_misses);
         fprintf(stderr,
                 "replay: sbd_segments_joined=%" PRIu64 " sbd_segments_expired=%" PRIu64 " sbd_segment_orphans=%" PRIu64
-                "\n",
-                replay.sbd.segments_joined, replay.sbd.segments_expired, replay.sbd.segment_orphans);
+                " sbd_fragments_after_gap=%" PRIu64 "\n",
+                replay.sbd.segments_joined, replay.sbd.segments_expired, replay.sbd.segment_orphans,
+                replay.sbd.fragments_after_gap);
         fprintf(stderr,
                 "replay: acars_chains_complete=%" PRIu64 " acars_chains_incomplete=%" PRIu64
                 " acars_block_duplicates=%" PRIu64 " acars_chain_evictions=%" PRIu64
@@ -2624,10 +2625,11 @@ static int live_main(int argc, char **argv)
             "live: ida_crc_valid_fragments=%" PRIu64 " acars_events=%" PRIu64 " acars_rejected=%" PRIu64
             " acars_pending_overflows=%" PRIu64 " events_sent=%" PRIu64 " output_drops=%" PRIu64
             " output_queue_high_water=%u frame_buffer_overflows=%" PRIu64 " uplink_envelope_near_misses=%" PRIu64
-            " output_too_large=%" PRIu64 "\n",
+            " output_too_large=%" PRIu64 " sbd_fragments_after_gap=%" PRIu64 "\n",
             replay->frame_candidates, replay->sbd.events, replay->sbd.rejected, replay->sbd.overflow,
             decoder->output.sent, decoder->output.dropped + decoder->output.count, decoder->output.high_water,
-            replay->frame_buffer_overflows, replay->sbd.uplink_envelope_near_misses, decoder->output.too_large);
+            replay->frame_buffer_overflows, replay->sbd.uplink_envelope_near_misses, decoder->output.too_large,
+            replay->sbd.fragments_after_gap);
     write_pps_summary("live", replay);
     clear_bounded(replay->bounded);
     feeder_stop(feeder, "live", stderr);

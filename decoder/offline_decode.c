@@ -1909,7 +1909,22 @@ enum {
     DL_SEGMENT_HEADER_BYTES = 5,
     /* Second segments observed 3-4 slots after the first; allow up to 16. */
     SEGMENT_GAP_SLOTS = 16,
+    /* Pieces of one message are usually a slot apart, but live traffic also has 2, 4 and 5 slots
+     * between them: the same limit as between segments. */
+    FRAGMENT_GAP_SLOTS = 16,
 };
+
+/* Whole slots from EARLIER to LATER, within the slot tolerance; 0 if not a whole number of slots. */
+static uint64_t slots_between(uint64_t earlier, uint64_t later)
+{
+    if (later <= earlier)
+        return 0;
+    uint64_t delta = later - earlier;
+    uint64_t slots = (delta + SLOT_TICKS / 2) / SLOT_TICKS;
+    uint64_t nearest = slots * SLOT_TICKS;
+    uint64_t error = delta > nearest ? delta - nearest : nearest - delta;
+    return error <= SLOT_TOLERANCE ? slots : 0;
+}
 
 static size_t downlink_message_length(const struct ida_fragment *fragment)
 {
@@ -1937,14 +1952,11 @@ static size_t downlink_second_segment_length(const struct ida_fragment *fragment
 static bool joinable_segment(const struct pending_sbd *entry, const struct ida_origin *origin)
 {
     if (!entry->active || !entry->awaiting_segment || origin->uplink || entry->last.uplink ||
-        origin->epoch != entry->last.epoch || origin->sync_index <= entry->last.sync_index ||
+        origin->epoch != entry->last.epoch ||
         fabs(origin->carrier_offset_hz - entry->last.carrier_offset_hz) > CARRIER_TOLERANCE_HZ)
         return false;
-    uint64_t delta = origin->sync_index - entry->last.sync_index;
-    uint64_t slots = (delta + SLOT_TICKS / 2) / SLOT_TICKS;
-    uint64_t nearest = slots * SLOT_TICKS;
-    uint64_t error = delta > nearest ? delta - nearest : nearest - delta;
-    return slots >= 1 && slots <= SEGMENT_GAP_SLOTS && error <= SLOT_TOLERANCE;
+    uint64_t slots = slots_between(entry->last.sync_index, origin->sync_index);
+    return slots >= 1 && slots <= SEGMENT_GAP_SLOTS;
 }
 
 static bool uplink_message_start(const struct ida_fragment *fragment)
@@ -2056,12 +2068,24 @@ static bool same_transport(const struct pending_sbd *entry, const struct ida_ori
            fabs(origin->carrier_offset_hz - entry->last.carrier_offset_hz) <= CARRIER_TOLERANCE_HZ;
 }
 
-static bool matching_slot(const struct pending_sbd *entry, const struct ida_origin *origin)
+/* Slots since the entry's last fragment if ORIGIN can be its next one (1 to FRAGMENT_GAP_SLOTS), else 0. */
+static uint64_t matching_slots(const struct pending_sbd *entry, const struct ida_origin *origin)
 {
-    if (!entry->active || !same_transport(entry, origin) || origin->sync_index < entry->last.sync_index)
-        return false;
-    uint64_t delta = origin->sync_index - entry->last.sync_index;
-    return delta >= SLOT_TICKS - SLOT_TOLERANCE && delta <= SLOT_TICKS + SLOT_TOLERANCE;
+    if (!entry->active || !same_transport(entry, origin))
+        return 0;
+    uint64_t slots = slots_between(entry->last.sync_index, origin->sync_index);
+    return slots <= FRAGMENT_GAP_SLOTS ? slots : 0;
+}
+
+/* Whether FRAGMENT can be ENTRY's next one by length: a downlink message must end exactly with its
+ * last fragment (the envelope gives its length), an uplink one before its size limit. */
+static bool fragment_fits(const struct pending_sbd *entry, const struct ida_fragment *fragment, bool uplink)
+{
+    size_t length = entry->length + fragment->length;
+    if (uplink)
+        return length <= UL_MAX_MESSAGE_BYTES &&
+               !(fragment->continuation && (fragment->length != IDA_PAYLOAD_BYTES || length == UL_MAX_MESSAGE_BYTES));
+    return length <= entry->expected_length && (length == entry->expected_length) != fragment->continuation;
 }
 
 static bool duplicate_uplink(const struct sbd_reassembly *state, const struct ida_fragment *fragment,
@@ -2097,13 +2121,16 @@ void consume_ida_fragment(struct sbd_reassembly *state, const struct ida_fragmen
     bool starts_message = expected || (origin->uplink && uplink_message_start(fragment));
     struct pending_sbd *free_slot = NULL;
     struct pending_sbd *match = NULL;
+    struct pending_sbd *tied = NULL;  /* another candidate as close as MATCH */
+    struct pending_sbd *stale = NULL; /* the message waiting longest, if over a slot */
     struct pending_sbd *first_segment = NULL;
-    unsigned matches = 0, candidates = 0;
+    uint64_t match_slots = 0;
+    unsigned candidates = 0;
     for (size_t i = 0; i < sizeof state->pending / sizeof state->pending[0]; ++i) {
         struct pending_sbd *entry = &state->pending[i];
         uint64_t earlier = entry->last.sync_index;
-        uint64_t lifetime = entry->awaiting_segment ? SEGMENT_GAP_SLOTS * (uint64_t)SLOT_TICKS + SLOT_TOLERANCE
-                                                    : 2 * (uint64_t)SLOT_TICKS;
+        uint64_t lifetime =
+            (entry->awaiting_segment ? SEGMENT_GAP_SLOTS : FRAGMENT_GAP_SLOTS) * (uint64_t)SLOT_TICKS + SLOT_TOLERANCE;
         if (entry->active && (entry->last.epoch != origin->epoch ||
                               (origin->sync_index >= earlier && origin->sync_index - earlier > lifetime))) {
             entry->active = false;
@@ -2113,6 +2140,10 @@ void consume_ida_fragment(struct sbd_reassembly *state, const struct ida_fragmen
         }
         if (!entry->active && !free_slot)
             free_slot = entry;
+        /* Past one slot a message can only take a fragment after a gap: it makes room first. */
+        if (entry->active && !entry->awaiting_segment && entry->last.epoch == origin->epoch &&
+            origin->sync_index > earlier + SLOT_TICKS + SLOT_TOLERANCE && (!stale || earlier < stale->last.sync_index))
+            stale = entry;
         if (entry->active && entry->awaiting_segment) {
             if (second_segment && joinable_segment(entry, origin)) {
                 first_segment = entry;
@@ -2120,19 +2151,37 @@ void consume_ida_fragment(struct sbd_reassembly *state, const struct ida_fragmen
             }
             continue;
         }
-        if (entry->uplink_header_variant == header_variant && entry->next_sequence == fragment->sequence &&
-            matching_slot(entry, origin)) {
-            if (matches && match)
-                match->active = false;
+        uint64_t slots = entry->uplink_header_variant == header_variant && entry->next_sequence == fragment->sequence &&
+                                 fragment_fits(entry, fragment, origin->uplink)
+                             ? matching_slots(entry, origin)
+                             : 0;
+        /* The closest message this fragment fits takes it; equally close ones are ambiguous. */
+        if (slots && (!match || slots < match_slots)) {
             match = entry;
-            ++matches;
+            match_slots = slots;
+            tied = NULL;
+        } else if (slots && slots == match_slots) {
+            tied = entry;
         }
     }
-    if (matches > 1 || ((starts_message || second_segment) && match)) {
+    if (tied) {
+        tied->active = false;
         match->active = false;
         ++state->transport_rejected;
         return;
     }
+    if (match && (starts_message || second_segment)) {
+        /* A message start in the very next slot of one waiting for this sequence number is
+         * ambiguous; further away, the start opens its own message and the other waits on. */
+        if (match_slots == 1) {
+            match->active = false;
+            ++state->transport_rejected;
+            return;
+        }
+        match = NULL;
+        match_slots = 0;
+    }
+
     size_t skip = 0;
     if (second_segment) {
         if (candidates != 1) {
@@ -2155,6 +2204,11 @@ void consume_ida_fragment(struct sbd_reassembly *state, const struct ida_fragmen
         skip = DL_SEGMENT_HEADER_BYTES;
         ++state->segments_joined;
     } else if (starts_message) {
+        if (!free_slot && stale) {
+            stale->active = false;
+            ++state->expired;
+            free_slot = stale;
+        }
         if (!free_slot) {
             ++state->overflow;
             return;
@@ -2176,6 +2230,8 @@ void consume_ida_fragment(struct sbd_reassembly *state, const struct ida_fragmen
         return;
     }
     memcpy(match->data + match->length, fragment->payload + skip, data);
+    if (match_slots > 1)
+        ++state->fragments_after_gap;
     match->length += data;
     match->last_length = data;
     match->last = *origin;

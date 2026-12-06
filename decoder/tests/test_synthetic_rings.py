@@ -39,6 +39,14 @@ ADSC = json.loads((FIXTURES / "adsc" / "adsc_published_examples.json").read_byte
 A6_PFE = next(case for case in ADSC if case["message_text"].startswith("/AUHASMO.ADS.A6-PFE"))
 
 
+SPACINGS = ((2,), (5,), (16,), (1, 4), (17,))
+
+
+def spaced_block(n):
+    """A three-piece downlink message (12-byte envelope + 40-byte block) whose block ID is n."""
+    return acars_block(".ZZTST8", "Q4", "ABCDE"[n], f"PIECES APART {n} PADDING")
+
+
 def events_of(result):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -129,6 +137,19 @@ class Rings:
         ring.burst(bits, start + synth_ring.SLOT_TICKS, hint_at="late", slot=4)
         save("early_late", ring)
 
+        # Pieces of one message 1 to 16 slots apart, and 17 (too far).
+        ring = Ring()
+        for n, gaps in enumerate(SPACINGS):
+            ring.downlink_message(spaced_block(n), SECOND + 2 * n * SECOND, gaps=gaps)
+        save("spaced", ring)
+
+        # Two messages on one carrier waiting for their second piece: the closer one takes it.
+        ring = Ring()
+        first = synth_ring.downlink_envelope(len(spaced_block(0))) + spaced_block(0)
+        ring.burst(synth_ring.ida_frame(first[:20], 0, True), SECOND)
+        ring.downlink_message(spaced_block(1), SECOND + 3 * synth_ring.SLOT_TICKS, gaps=(2,))
+        save("closest_piece", ring)
+
         mixed = Ring()
         for n in range(3):
             mixed.downlink_message(acars_block(".ZZTST7", "Q3", "ABC"[n], f"MESSAGE {n} " * 6), SECOND + 3 * n * SECOND)
@@ -193,6 +214,20 @@ class SyntheticDecodeTests(unittest.TestCase):
         self.assertEqual(counters(result)["sbd_segments_joined"], 1)
         events = events_of(result)
         self.assertEqual([e["content"]["text"] for e in events], ["TWO SEGMENT TEST " * 12])
+
+    def test_pieces_whole_slots_apart(self):
+        result = run_decoder(*BOUNDED, "--acars", Rings.path("spaced"))
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual([e["content"]["block_id"] for e in events_of(result)], ["A", "B", "C", "D"])
+        found = counters(result)
+        self.assertEqual((found["sbd_fragments_after_gap"], found["sbd_expired"]), (4, 1))
+
+    def test_closest_waiting_message_takes_the_piece(self):
+        result = run_decoder(*BOUNDED, "--acars", Rings.path("closest_piece"))
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual([e["content"]["block_id"] for e in events_of(result)], ["B"])
+        self.assertEqual((counters(result)["sbd_transport_rejected"], counters(result)["sbd_fragments_after_gap"]),
+                         (0, 1))
 
     def test_second_segment_alone_is_an_orphan(self):
         result = run_decoder(*BOUNDED, "--acars", Rings.path("orphan_segment"))
