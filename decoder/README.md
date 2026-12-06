@@ -148,7 +148,9 @@ Up to four endpoints:
 
 - `--feed tcp:HOST:PORT`: toolkit-format JSON, one line per validated block;
 - `--feed udp:HOST:PORT`: the same, one datagram per block (for example acarshub);
-- `--feed-json udp:HOST:PORT`: application JSON, one datagram per event, with the libacars tree;
+- `--feed-json udp:HOST:PORT`: application JSON, one datagram per event, with the libacars tree; a
+  multi-block message that never got its final block is sent too, as its joined text with `"more":true`
+  and `"reassembly":"in progress"`;
 - `--station ID`: the station ID sent with every message;
 - `--feed-queue N`: queue size (default 1000, oldest dropped first).
 

@@ -1454,6 +1454,17 @@ static enum acars_result emit_acars_event(struct sbd_reassembly *state, const st
             feeder_application(state->feeder, json->str, first->lo_hz + first->carrier_offset_hz, first->level_db);
         }
         la_vstring_destroy(json, true);
+    } else if (kind == ACARS_EVENT_INCOMPLETE && state && state->feeder && blocks[0].has_origin) {
+        /* The application feed carries incomplete chains too: the joined text, its reassembly "in
+         * progress". The event above keeps "integrity":"incomplete" and has no application tree. */
+        la_vstring *partial = tree_from_joined_text(parts[count - 1], joined, uplink, LA_REASM_IN_PROGRESS)
+                                  ? la_proto_tree_format_json(NULL, parts[count - 1])
+                                  : NULL;
+        if (partial) {
+            const struct acars_origin *first = &blocks[0].origin;
+            feeder_application(state->feeder, partial->str, first->lo_hz + first->carrier_offset_hz, first->level_db);
+            la_vstring_destroy(partial, true);
+        }
     }
     fputs("}\n", out);
     if (!sink) {
