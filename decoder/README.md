@@ -165,7 +165,9 @@ message); a connection the server closed while idle is replaced before the next 
 Messages that arrive while it is down are dropped at once. Each outage is logged once each way, for
 example `feed: tcp:HOST:PORT connect failed (name lookup failed); retrying every 10 s, ...` and
 `feed: tcp:HOST:PORT connected after 40 s down (4 failed attempts, first: name lookup failed; 3 blocks
-dropped meanwhile)`; the exit summary adds `feed_connect_failures`.
+dropped meanwhile)`. After a lost connection, that line names the loss first and then the first failed
+reconnect's own reason, for example `(lost: <reason>; 1 failed attempt, first: connect: Connection refused;
+0 blocks dropped meanwhile)`. The exit summary adds `feed_connect_failures`.
 
 For a public aggregator such as airframes.io, use the host, port and station ID from its feeder
 documentation.

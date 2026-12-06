@@ -56,12 +56,14 @@ struct endpoint {
      * (after a failed first connect or a lost connection): since when, the attempts, the drop count
      * when it went down and the first reason, for one log line each way. */
     uint64_t last_attempt;
-    bool down;
+    unsigned retry_seconds; /* RECONNECT_SECONDS unless the config sets it (tests) */
+    bool down, lost;        /* lost: the outage began with a lost connection, not a failed connect */
     uint64_t down_since, dropped_at_down;
     unsigned down_attempts;
     uint64_t connect_failures;
-    FILE *log; /* the feeder's log stream */
-    char down_reason[96];
+    FILE *log;              /* the feeder's log stream */
+    char down_reason[96];   /* why it went down: the loss, or the first failed connect */
+    char first_failure[96]; /* after a loss: the first failed reconnect, or "" */
     /* __atomic (COUNT): written by the feeder thread and, for dropped, by producers under the mutex;
      * read by the status thread through feeder_snapshot */
     uint64_t sent, errors, reconnects, dropped, held_no_time;
@@ -344,22 +346,29 @@ static void tcp_down(struct endpoint *e, const char *what, const char *reason)
     e->down_since = monotonic_seconds();
     e->dropped_at_down = LOAD(e->dropped);
     e->down_attempts = 0;
+    e->first_failure[0] = '\0';
     snprintf(e->down_reason, sizeof e->down_reason, "%s", reason);
-    fprintf(e->log, "feed: tcp:%s:%u %s (%s); retrying every %d s, blocks are dropped until connected\n",
-            e->config.host, (unsigned)e->config.port, what, reason, RECONNECT_SECONDS);
+    fprintf(e->log, "feed: tcp:%s:%u %s (%s); retrying every %u s, blocks are dropped until connected\n",
+            e->config.host, (unsigned)e->config.port, what, reason, e->retry_seconds);
 }
 
 static void tcp_lost(struct endpoint *e, const char *reason)
 {
     COUNT(e->errors);
     tcp_close(e);
+    if (!e->down)
+        e->lost = true;
     tcp_down(e, "connection lost", reason);
 }
 
 static void tcp_connect_failed(struct endpoint *e, const char *reason)
 {
     ++e->connect_failures;
+    if (!e->down)
+        e->lost = false;
     tcp_down(e, e->connected_once ? "reconnect failed" : "connect failed", reason);
+    if (e->lost && !e->first_failure[0]) /* a loss logged its own reason; keep the attempt's too */
+        snprintf(e->first_failure, sizeof e->first_failure, "%s", reason);
     ++e->down_attempts;
 }
 
@@ -378,12 +387,29 @@ bool feeder_tune_tcp_socket(int fd)
     return ok;
 }
 
+/* The line when an endpoint is back. After a failed connect, "first:" is that connect's reason;
+ * after a lost connection, the loss is named first and "first:" is the first failed reconnect's. */
+static void log_reconnected(const struct endpoint *e)
+{
+    char attempts[128];
+    const char *plural = e->down_attempts == 1 ? "" : "s";
+    if (e->lost && !e->down_attempts)
+        snprintf(attempts, sizeof attempts, "0 failed attempts");
+    else
+        snprintf(attempts, sizeof attempts, "%u failed attempt%s, first: %s", e->down_attempts, plural,
+                 e->lost ? e->first_failure : e->down_reason);
+    fprintf(e->log,
+            "feed: tcp:%s:%u connected after %" PRIu64 " s down (%s%s%s%s; %" PRIu64 " blocks dropped meanwhile)\n",
+            e->config.host, (unsigned)e->config.port, monotonic_seconds() - e->down_since, e->lost ? "lost: " : "",
+            e->lost ? e->down_reason : "", e->lost ? "; " : "", attempts, LOAD(e->dropped) - e->dropped_at_down);
+}
+
 /* At most one attempt per RECONNECT_SECONDS (monotonic), with a 3 s connect timeout; then
  * feeder_tune_tcp_socket. Called for each block and by the feeder thread's idle tick. */
 static void tcp_connect(struct endpoint *e)
 {
     uint64_t now = monotonic_seconds() + 1; /* + 1: 0 means no attempt yet */
-    if (e->fd >= 0 || (e->last_attempt && now - e->last_attempt < RECONNECT_SECONDS))
+    if (e->fd >= 0 || (e->last_attempt && now - e->last_attempt < e->retry_seconds))
         return;
     e->last_attempt = now;
     if (!resolve(e)) {
@@ -420,11 +446,7 @@ static void tcp_connect(struct endpoint *e)
         COUNT(e->reconnects);
     __atomic_store_n(&e->connected, true, __ATOMIC_RELEASE);
     if (e->down)
-        fprintf(e->log,
-                "feed: tcp:%s:%u connected after %" PRIu64 " s down (%u failed attempts, first: %s; %" PRIu64
-                " blocks dropped meanwhile)\n",
-                e->config.host, (unsigned)e->config.port, monotonic_seconds() - e->down_since, e->down_attempts,
-                e->down_reason, LOAD(e->dropped) - e->dropped_at_down);
+        log_reconnected(e);
     else if (!e->connected_once)
         fprintf(e->log, "feed: tcp:%s:%u connected\n", e->config.host, (unsigned)e->config.port);
     e->down = false;
@@ -673,7 +695,10 @@ struct feeder *feeder_start(const struct feeder_config *config)
     feeder->config.sync_file = NULL;
     for (unsigned i = 0; i < config->count; ++i) {
         feeder->endpoints[i] =
-            (struct endpoint){.config = config->endpoints[i], .fd = -1, .log = config->log ? config->log : stderr};
+            (struct endpoint){.config = config->endpoints[i],
+                              .fd = -1,
+                              .retry_seconds = config->retry_seconds ? config->retry_seconds : RECONNECT_SECONDS,
+                              .log = config->log ? config->log : stderr};
         if (config->endpoints[i].kind == FEED_APPLICATION_UDP)
             feeder->wants_application = true;
         else

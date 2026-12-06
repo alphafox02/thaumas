@@ -26,11 +26,12 @@ struct feed_endpoint {
 struct feeder_config {
     struct feed_endpoint endpoints[FEED_MAX_ENDPOINTS];
     unsigned count;
-    const char *station;   /* NULL: no station_id */
-    const char *sync_file; /* if set, it must exist for the clock to count as synced */
-    unsigned queue;        /* messages; 0 = 1000 */
-    int cpu;               /* pin the feeder thread; -1 = no pinning */
-    FILE *log;             /* TCP connect and connection-loss lines; NULL = stderr */
+    const char *station;    /* NULL: no station_id */
+    const char *sync_file;  /* if set, it must exist for the clock to count as synced */
+    unsigned queue;         /* messages; 0 = 1000 */
+    int cpu;                /* pin the feeder thread; -1 = no pinning */
+    FILE *log;              /* TCP connect and connection-loss lines; NULL = stderr */
+    unsigned retry_seconds; /* TCP reconnect interval; 0 = 10 s (tests set less) */
 };
 
 /* One validated ACARS block as received (toolkit format). Strings are NUL-terminated copies. */
