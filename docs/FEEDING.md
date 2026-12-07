@@ -35,6 +35,28 @@ The first format is the iridium-toolkit one: `app`, `source` (`transport`, `prot
 `ack`, `flight`, `message_number`, `text`), `freq`, `level` and `header`. The application format holds
 an `iridium` object with the station, time, frequency, signal level and the decoded `acars` content.
 
+## Ring alerts (local only)
+
+`FEED_IRA` = `udp:HOST:PORT` sends Iridium ring alerts to your own tools, for example a map of the
+satellites and their spot beams. It is off while empty. It is not one of the four feeds above, and
+ring alerts never go to airframes.io, acarshub or `FEED_JSON`.
+
+Each ring alert is one JSON datagram ending in a newline, so `nc -ul PORT` on the receiving machine
+shows them as they arrive. The datagram holds the same `iridium` object as `FEED_JSON` (`app`,
+`station`, `t`, `freq`, `sig_level`), with an `ira` object in place of `acars`:
+
+- `sat`, `beam`: the satellite and spot beam;
+- `position_type`: `satellite` for the satellite's own position, `footprint` for the centre of its
+  beam on the ground (a satellite alternates between the two every few seconds);
+- `lat`, `lon` (degrees) and `xyz_km` (Earth-centred, in steps of 4 km);
+- `sb`: the broadcast sub-band;
+- `corrected_bits`: header bits the error correction fixed;
+- `freq_sigma_hz`: the estimated uncertainty of `freq`.
+
+`t` is the time the ring alert was received. A ring alert that needed error correction is sent only
+once a second ring alert from the same satellite confirms its position, and is dropped otherwise. The
+paging part of the frame is not decoded. Like the other feeds, nothing is sent until the clock is set.
+
 ## Checking a feed
 
 **Network** lists each feed: `kind`, `target`, `connected` (TCP only; false until the first message is
