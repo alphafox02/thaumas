@@ -26,6 +26,12 @@ struct status_counters {
      * (STATUS_NO_OFFSET: no anchor yet). Shown only once PPS records arrive. */
     int pps_state;
     int64_t pps_ppb, pps_offset_us;
+    /* Ring alerts (--ira-output, --feed-ira), shown only when on: headers valid and rejected, and
+     * bursts in the band not read (no sync at the hint, or no downlink hint). With --feed-ira also the
+     * feed's counters (struct ira_feed_counts). */
+    bool ira, ira_feed;
+    uint64_t ira_valid, ira_rejected, ira_no_sync, ira_unhinted;
+    uint64_t ira_sent, ira_held, ira_confirmed, ira_unconfirmed_dropped, ira_thinned, ira_send_errors, ira_no_time;
 };
 #define STATUS_NO_OFFSET INT64_MIN
 

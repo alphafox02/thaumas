@@ -774,6 +774,437 @@ bool recover_ida_hints(const struct fpga_iq_sample *samples, size_t count, const
     return false;
 }
 
+/* Ring-alert header: the 48 symbols after the UW hold three 32-bit codewords, codeword c being header symbols
+ * 47-c, 44-c, ..., 2-c in that order, two bits each. A codeword is 21 data bits, 10 BCH(31,21)
+ * check bits (generator 0x4b7 in this bit order, up to 2 errors corrected) and an even-parity bit,
+ * which turns a third error into a rejection. Data: sat 7, beam 6, x, y, z 12 each (two's
+ * complement, 4 km), rai 7, unk 2, sb 5. */
+enum { IRA_CODEWORDS = 3, IRA_WORD_BITS = 31, IRA_CHECK_BITS = 10, IRA_BCH_GENERATOR = 0x4b7, IRA_MAX_CORRECTED = 1 };
+
+static unsigned ira_syndrome(uint32_t word)
+{
+    for (int bit = IRA_WORD_BITS - 1; bit >= IRA_CHECK_BITS; --bit) {
+        if ((word >> bit) & 1u)
+            word ^= (uint32_t)IRA_BCH_GENERATOR << (bit - IRA_CHECK_BITS);
+    }
+    return (unsigned)word;
+}
+
+static uint32_t ira_corrections[1 << IRA_CHECK_BITS];
+static pthread_once_t ira_corrections_once = PTHREAD_ONCE_INIT;
+
+static void init_ira_corrections(void)
+{
+    for (unsigned i = 0; i < IRA_WORD_BITS; ++i) {
+        uint32_t first = UINT32_C(1) << i;
+        ira_corrections[ira_syndrome(first)] = first;
+        for (unsigned j = 0; j < i; ++j)
+            ira_corrections[ira_syndrome(first | (UINT32_C(1) << j))] = first | (UINT32_C(1) << j);
+    }
+}
+
+static unsigned ones(uint32_t word)
+{
+    unsigned count = 0;
+    for (; word; word &= word - 1)
+        ++count;
+    return count;
+}
+
+static int ira_coordinate(uint64_t data, unsigned shift)
+{
+    int value = (int)((data >> shift) & 0xfff);
+    return value >= 0x800 ? value - 0x1000 : value;
+}
+
+const char *decode_ira_header(const char *bits, size_t symbols, struct ira_header *header)
+{
+    if (symbols < IRA_FRAME_SYMBOLS)
+        return "truncated";
+    pthread_once(&ira_corrections_once, init_ira_corrections);
+    uint64_t data = 0;
+    for (unsigned c = 0; c < IRA_CODEWORDS; ++c) {
+        uint32_t word = 0; /* codeword bits 0-31, bit 0 most significant */
+        for (unsigned k = 0; k < 16; ++k) {
+            size_t h = 47 - c - 3 * k, at = 2 * (SYNC_SYMBOLS + h);
+            word = (word << 2) | (uint32_t)(bits[at] - '0') << 1 | (uint32_t)(bits[at + 1] - '0');
+        }
+        unsigned parity = word & 1u;
+        word >>= 1;
+        unsigned syndrome = ira_syndrome(word);
+        uint32_t mask = syndrome ? ira_corrections[syndrome] : 0;
+        if (syndrome && !mask)
+            return "bch";
+        unsigned corrected = ones(mask);
+        word ^= mask;
+        if ((ones(word) + parity) & 1u) {
+            if (corrected == 2)
+                return "parity"; /* a third error */
+            ++corrected;         /* the parity bit itself */
+        }
+        header->corrected[c] = corrected;
+        data = data << 21 | word >> IRA_CHECK_BITS;
+    }
+    header->sat = (unsigned)(data >> 56) & 0x7f;
+    header->beam = (unsigned)(data >> 50) & 0x3f;
+    header->x = ira_coordinate(data, 38);
+    header->y = ira_coordinate(data, 26);
+    header->z = ira_coordinate(data, 14);
+    header->rai = (unsigned)(data >> 7) & 0x7f;
+    header->unk = (unsigned)(data >> 5) & 3;
+    header->sb = (unsigned)data & 0x1f;
+    double radius = sqrt((double)header->x * header->x + (double)header->y * header->y + (double)header->z * header->z);
+    header->satellite = radius > 1700; /* 4 km units: ~1788 orbit, ~1592 Earth surface */
+    /* Plausibility: the ring-alert interval is always 48, and a position is either on
+     * the orbit (1787-1789 seen) or on the Earth's surface (1591-1594 seen). Codewords alone pass
+     * about one random read in 60 with corrections. */
+    if (header->rai != 48)
+        return "rai";
+    if (header->satellite ? radius < 1770 || radius > 1810 : radius < 1580 || radius > 1605)
+        return "position";
+    return NULL;
+}
+
+/* How far a read got through decode_ira_header. */
+static int ira_stage(const char *reject)
+{
+    static const char *const stages[] = {"truncated", "bch", "parity", "rai", "position"};
+    for (int i = 0; i < (int)(sizeof stages / sizeof stages[0]); ++i)
+        if (strcmp(reject, stages[i]) == 0)
+            return i;
+    return 0;
+}
+
+/* One frame-start window: try_hint_window's sync fit and thresholds; each fit is sliced for the
+ * sync and the header only (never the paging after it) at try_hint_window's phase refinements. The valid read
+ * with the fewest corrected bits wins (the first with none ends the search): taking the first valid
+ * read accepted miscorrected slices. Without a valid read, the one that got furthest is returned
+ * with its reason. The
+ * IDA search is left untouched; this duplicates its selection instead of sharing it. */
+static bool ira_window(const struct hint_filter *filter, double center, size_t first, size_t last, double *coarse_phase,
+                       struct ira_candidate *result)
+{
+    enum { SPAN_MAX = 2 * HINT_RADIUS + SYNC_SYMBOLS * SAMPLES_PER_SYMBOL + 1 };
+    struct complex_sample diff[SPAN_MAX];
+    size_t span = last - first + (size_t)SYNC_SYMBOLS * SAMPLES_PER_SYMBOL + 1;
+    for (size_t i = 0; i < span; ++i)
+        diff[i] = hint_filtered_sample(filter, first + i);
+    for (size_t i = 0; i < span - SAMPLES_PER_SYMBOL; ++i)
+        diff[i] = differential(diff[i], diff[i + SAMPLES_PER_SYMBOL]);
+
+    struct sync_candidate best[HINT_CANDIDATES] = {0};
+    double peak_energy = 0;
+    const double threshold = 0.78, min_cos = cos(0.6 * pi);
+    for (size_t i = first; i <= last; ++i) {
+        struct sync_candidate c = fit_sync(diff + (i - first), i, DOWNLINK_SYNC);
+        if (c.energy > peak_energy)
+            peak_energy = c.energy;
+        if (!c.energy || fabs(c.i) + fabs(c.q) < threshold * c.energy * (1 - 1e-9))
+            continue;
+        double correlation = hypot(c.i, c.q);
+        if (c.i < min_cos * correlation)
+            continue;
+        c.quality = correlation / c.energy;
+        if (c.quality < threshold || c.quality <= best[HINT_CANDIDATES - 1].quality)
+            continue;
+        size_t j = HINT_CANDIDATES - 1;
+        while (j && c.quality > best[j - 1].quality) {
+            best[j] = best[j - 1];
+            --j;
+        }
+        best[j] = c;
+    }
+    if (coarse_phase)
+        *coarse_phase = best[0].quality ? atan2(best[0].q, best[0].i) : 0;
+
+    const int refinements[] = {0, -100, 100, -200, 200, -300, 300};
+    bool have_fallback = false, have_valid = false;
+    unsigned best_corrected = 0;
+    int best_stage = -1;
+    struct ira_candidate trial;
+    for (size_t i = 0; i < HINT_CANDIDATES && best[i].quality; ++i) {
+        const struct sync_candidate *candidate = &best[i];
+        if (candidate->energy < peak_energy / 7)
+            continue;
+        /* Symbol j is the phase step from sample + j symbols to the next symbol. */
+        size_t symbols = (filter->count - 1 - candidate->sample) / SAMPLES_PER_SYMBOL;
+        if (symbols > IRA_FRAME_SYMBOLS)
+            symbols = IRA_FRAME_SYMBOLS;
+        struct complex_sample steps[IRA_FRAME_SYMBOLS];
+        size_t base = candidate->sample - first;
+        for (size_t j = 0; j < SYNC_SYMBOLS; ++j)
+            steps[j] = diff[base + j * SAMPLES_PER_SYMBOL];
+        struct complex_sample previous =
+            hint_filtered_sample(filter, candidate->sample + (size_t)SYNC_SYMBOLS * SAMPLES_PER_SYMBOL);
+        for (size_t j = SYNC_SYMBOLS; j < symbols; ++j) {
+            struct complex_sample next = hint_filtered_sample(filter, candidate->sample + (j + 1) * SAMPLES_PER_SYMBOL);
+            steps[j] = differential_iq(previous, next);
+            previous = next;
+        }
+        double estimated = atan2(candidate->q, candidate->i);
+        for (size_t a = 0; a < sizeof refinements / sizeof refinements[0]; ++a) {
+            double phase = estimated + refinements[a] * (2 * pi / 25000.0), re = cos(phase), im = sin(phase);
+            if (fabs(phase) > 0.6 * pi)
+                continue;
+            for (size_t j = 0; j < symbols; ++j)
+                slice_symbol(steps[j], re, im, trial.bits + 2 * j);
+            trial.bits[2 * symbols] = '\0';
+            if (sync_errors(trial.bits, DOWNLINK_SYNC) > 4)
+                continue;
+            trial.symbols = symbols;
+            trial.sync_sample = candidate->sample + SAMPLES_PER_SYMBOL;
+            trial.sync_energy = candidate->energy;
+            trial.residual_hz = (int)lround(phase * 25000.0 / (2 * pi));
+            trial.phase = phase;
+            trial.filter_center = center;
+            trial.has_frame_frequency = false;
+            trial.sync_bit_errors = sync_errors(trial.bits, DOWNLINK_SYNC);
+            trial.reject = decode_ira_header(trial.bits, symbols, &trial.header);
+            if (!trial.reject) {
+                const unsigned *c = trial.header.corrected;
+                unsigned corrected = c[0] + c[1] + c[2];
+                if (!have_valid || corrected < best_corrected) {
+                    *result = trial;
+                    have_valid = true;
+                    best_corrected = corrected;
+                    if (!corrected)
+                        return true;
+                }
+            } else if (!have_valid && ira_stage(trial.reject) > best_stage) {
+                /* No valid read yet: keep the read that got furthest, for its reason. */
+                *result = trial;
+                best_stage = ira_stage(trial.reject);
+            }
+            have_fallback = true;
+        }
+    }
+    return have_fallback;
+}
+
+static unsigned ira_corrected(const struct ira_candidate *read)
+{
+    return read->header.corrected[0] + read->header.corrected[1] + read->header.corrected[2];
+}
+
+/* Keep READ in RESULT if it is the better of the two: valid before rejected, then fewer corrected
+ * bits, then the read that got further. */
+static void keep_better_ira(struct ira_candidate *result, bool *found, const struct ira_candidate *read)
+{
+    bool better;
+    if (!*found)
+        better = true;
+    else if (!read->reject != !result->reject)
+        better = !read->reject;
+    else if (!read->reject)
+        better = ira_corrected(read) < ira_corrected(result);
+    else
+        better = ira_stage(read->reject) > ira_stage(result->reject);
+    if (better)
+        *result = *read;
+    *found = true;
+}
+
+/* The ring alert's carrier over the whole frame: the UW alone gives 12
+ * symbols and a one-symbol phase step, too short for a precise frequency. Non-data-aided, so no
+ * symbol after the header is ever decided:
+ *   - the matched filter's output at the read's symbol instants, from the first UW symbol to the
+ *     frame's end (where the power falls below a fifth of the header's, at most IRA_BURST_SYMBOLS),
+ *     derotated by the read's phase step;
+ *   - the fourth power (unit amplitude times |z|^2, as Viterbi and Viterbi) removes the QPSK
+ *     modulation and leaves a tone at four times the remaining offset;
+ *   - that tone's periodogram peak: a coarse grid on the UW and header, then a fine grid on the
+ *     whole frame around it and two parabolic steps. When the header span shows a second peak at least
+ *     IRA_AMBIGUOUS of the first, more than a main lobe away, both are refined on the frame and the
+ *     stronger is kept.
+ * The standard deviation: the single-tone Cramer-Rao bound at the tone's measured SNR, scaled and
+ * floored to match recorded residuals about each satellite's Doppler curve:
+ * sqrt((IRA_CRLB_SCALE * crlb)^2 + IRA_FLOOR_HZ^2). */
+enum { IRA_BURST_SYMBOLS = 12 + 432, IRA_END_BLOCK = 8, IRA_COARSE_HALF = 32 };
+#define IRA_COARSE_HZ  25.0
+#define IRA_LOBE_HZ    110.0
+#define IRA_AMBIGUOUS  0.6
+#define IRA_CRLB_SCALE 2.2
+#define IRA_FLOOR_HZ   1.4
+
+/* |sum y_k e^{-i omega k}|^2 over k < count, at OMEGA = 4 * 2 pi * HZ / 25000 (the fourth power). */
+static double ira_tone_power(const struct complex_sample *y, size_t count, double hz)
+{
+    double omega = 4 * 2 * pi * hz / 25000.0;
+    double step_i = cos(omega), step_q = -sin(omega), re = 1, im = 0, sum_i = 0, sum_q = 0;
+    for (size_t k = 0; k < count; ++k) {
+        sum_i += y[k].i * re - y[k].q * im;
+        sum_q += y[k].q * re + y[k].i * im;
+        double next = re * step_i - im * step_q;
+        im = im * step_i + re * step_q;
+        re = next;
+    }
+    return sum_i * sum_i + sum_q * sum_q;
+}
+
+/* The vertex of the parabola through (-DELTA, LEFT), (0, MID), (DELTA, RIGHT), offset from 0; 0 if MID
+ * is not a maximum. */
+static double ira_vertex(double left, double mid, double right, double delta)
+{
+    double curvature = left - 2 * mid + right;
+    if (curvature >= 0 || mid < left || mid < right)
+        return 0;
+    return 0.5 * delta * (left - right) / curvature;
+}
+
+/* The frame's peak near CENTER_HZ (the coarse peak): a 5 Hz grid over +-50 Hz, its parabola, and one
+ * more at 1.5 Hz. (A +-15 Hz grid from an interpolated coarse peak saved a sixth of the cost but moved
+ * some estimates by a lobe.) */
+static double ira_tone_refine(const struct complex_sample *y, size_t count, double center_hz, double *power)
+{
+    enum { HALF = 10 };
+    double grid[2 * HALF + 1];
+    int best = 0;
+    for (int g = 0; g <= 2 * HALF; ++g) {
+        grid[g] = ira_tone_power(y, count, center_hz + 5.0 * (g - HALF));
+        if (grid[g] > grid[best])
+            best = g;
+    }
+    double hz = center_hz + 5.0 * (best - HALF);
+    if (best > 0 && best < 2 * HALF)
+        hz += ira_vertex(grid[best - 1], grid[best], grid[best + 1], 5);
+    double left = ira_tone_power(y, count, hz - 1.5), mid = ira_tone_power(y, count, hz);
+    double right = ira_tone_power(y, count, hz + 1.5);
+    double step = ira_vertex(left, mid, right, 1.5);
+    *power = step != 0 ? ira_tone_power(y, count, hz + step) : mid;
+    return hz + step;
+}
+
+static void ira_frame_frequency(const struct fpga_iq_sample *samples, size_t count, struct ira_candidate *read)
+{
+    double taps[FILTER_RADIUS + 1], real_taps[FILTER_RADIUS + 1], imag_taps[FILTER_RADIUS + 1];
+    matched_filter_taps(taps);
+    struct hint_filter filter = {.samples = samples, .count = count, .real_taps = taps};
+    if (read->filter_center != 0)
+        filter = centered_filter(samples, count, taps, read->filter_center, real_taps, imag_taps);
+    size_t start = read->sync_sample - SAMPLES_PER_SYMBOL; /* the first UW symbol's sample */
+    size_t available = (count - 1 - start) / SAMPLES_PER_SYMBOL + 1;
+    size_t n = available < IRA_BURST_SYMBOLS ? available : IRA_BURST_SYMBOLS;
+    if (n < IRA_FRAME_SYMBOLS)
+        return;
+    struct complex_sample y[IRA_BURST_SYMBOLS];
+    double power[IRA_BURST_SYMBOLS];
+    double step_i = cos(read->phase), step_q = -sin(read->phase), re = 1, im = 0;
+    for (size_t k = 0; k < n; ++k) {
+        struct complex_sample z = hint_filtered_sample(&filter, start + k * SAMPLES_PER_SYMBOL);
+        double a = z.i * re - z.q * im, b = z.q * re + z.i * im;
+        double next = re * step_i - im * step_q;
+        im = im * step_i + re * step_q;
+        re = next;
+        power[k] = a * a + b * b;
+        double a2 = a * a - b * b, b2 = 2 * a * b;
+        double scale = power[k] > 0 ? 1.0 / power[k] : 0; /* |z|^4 / |z|^2 */
+        y[k] = (struct complex_sample){.i = (a2 * a2 - b2 * b2) * scale, .q = 2 * a2 * b2 * scale};
+    }
+    /* The frame's end: the first block of IRA_END_BLOCK symbols after the header whose mean power is
+     * below a fifth of the header's. */
+    double header_power = 0;
+    for (size_t k = SYNC_SYMBOLS; k < IRA_FRAME_SYMBOLS; ++k)
+        header_power += power[k];
+    header_power /= IRA_FRAME_SYMBOLS - SYNC_SYMBOLS;
+    for (size_t k = IRA_FRAME_SYMBOLS; k + IRA_END_BLOCK <= n; ++k) {
+        double block = 0;
+        for (size_t j = 0; j < IRA_END_BLOCK; ++j)
+            block += power[k + j];
+        if (block < 0.2 * header_power * IRA_END_BLOCK) {
+            n = k;
+            break;
+        }
+    }
+    /* Coarse, on the UW and header (main lobe about 100 Hz each side): the peak, and the strongest
+     * grid point more than a main lobe away from it. */
+    double coarse[2 * IRA_COARSE_HALF + 1];
+    int best = 0;
+    for (int g = 0; g <= 2 * IRA_COARSE_HALF; ++g) {
+        coarse[g] = ira_tone_power(y, IRA_FRAME_SYMBOLS, (g - IRA_COARSE_HALF) * IRA_COARSE_HZ);
+        if (coarse[g] > coarse[best])
+            best = g;
+    }
+    int runner = -1;
+    for (int g = 0; g <= 2 * IRA_COARSE_HALF; ++g)
+        if (fabs((g - best) * IRA_COARSE_HZ) > IRA_LOBE_HZ && (runner < 0 || coarse[g] > coarse[runner]))
+            runner = g;
+    double peak;
+    double hz = ira_tone_refine(y, n, (best - IRA_COARSE_HALF) * IRA_COARSE_HZ, &peak);
+    read->frame_ambiguous = runner >= 0 && coarse[runner] >= IRA_AMBIGUOUS * coarse[best];
+    if (read->frame_ambiguous) {
+        double other_peak, other = ira_tone_refine(y, n, (runner - IRA_COARSE_HALF) * IRA_COARSE_HZ, &other_peak);
+        if (other_peak > peak) {
+            hz = other;
+            peak = other_peak;
+        }
+    }
+    /* SNR of the fourth-power tone: its amplitude against what is left. */
+    double amplitude2 = peak / ((double)n * (double)n), total = 0;
+    for (size_t k = 0; k < n; ++k)
+        total += y[k].i * y[k].i + y[k].q * y[k].q;
+    double noise = total / (double)n - amplitude2;
+    double snr = noise > 0 ? amplitude2 / noise : 1e9;
+    double nn = (double)n;
+    double crlb = sqrt(6 / (snr * nn * (nn * nn - 1))) / 4 * 25000.0 / (2 * pi);
+    read->has_frame_frequency = true;
+    read->frame_residual_hz = read->phase * 25000.0 / (2 * pi) + hz;
+    read->frame_crlb_hz = crlb;
+    read->frame_sigma_hz = hypot(IRA_CRLB_SCALE * crlb, IRA_FLOOR_HZ);
+    read->frame_symbols = n;
+}
+
+bool recover_ira(const struct fpga_iq_sample *samples, size_t count, const size_t *offsets, size_t hint_count,
+                 struct ira_candidate *result)
+{
+    const size_t sync_span = (size_t)SYNC_SYMBOLS * SAMPLES_PER_SYMBOL;
+    if (count <= sync_span + SAMPLES_PER_SYMBOL)
+        return false;
+    double taps[FILTER_RADIUS + 1];
+    matched_filter_taps(taps);
+    struct hint_filter filter = {.samples = samples, .count = count, .real_taps = taps};
+    bool found = false;
+    for (size_t hint = 0; hint < hint_count; ++hint) {
+        size_t offset = offsets[hint];
+        if (offset >= count)
+            continue;
+        /* recover_ida_hints' window, clamped only so the whole sync pattern fits. */
+        size_t first = offset > SAMPLES_PER_SYMBOL + HINT_RADIUS ? offset - SAMPLES_PER_SYMBOL - HINT_RADIUS : 0;
+        size_t last = offset + HINT_RADIUS - SAMPLES_PER_SYMBOL;
+        if (last + sync_span >= count)
+            last = count - sync_span - 1;
+        if (first > last)
+            continue;
+        /* As the plain search: centred, then through the filter recentred on the coarse UW phase
+         * when that is 0.15 rad per symbol (about 600 Hz) or more. A clean header ends the search. */
+        double coarse = 0;
+        struct ira_candidate read;
+        if (ira_window(&filter, 0, first, last, &coarse, &read)) {
+            keep_better_ira(result, &found, &read);
+            if (!result->reject && !ira_corrected(result))
+                break;
+        }
+        if (fabs(coarse) >= 0.15) {
+            double real_taps[FILTER_RADIUS + 1], imag_taps[FILTER_RADIUS + 1];
+            struct hint_filter recentered = centered_filter(samples, count, taps, coarse, real_taps, imag_taps);
+            if (ira_window(&recentered, coarse, first, last, NULL, &read)) {
+                keep_better_ira(result, &found, &read);
+                if (!result->reject && !ira_corrected(result))
+                    break;
+            }
+        }
+    }
+    /* At most one corrected bit per codeword: with the parity bit a codeword then needs five errors
+     * to be accepted wrongly. */
+    if (found && !result->reject) {
+        for (unsigned c = 0; c < IRA_CODEWORDS; ++c)
+            if (result->header.corrected[c] > IRA_MAX_CORRECTED)
+                result->reject = "corrections";
+    }
+    if (found && !result->reject)
+        ira_frame_frequency(samples, count, result);
+    return found;
+}
+
 enum { WIDE_CANDIDATES = 24, FRAME_SPAN = FRAME_SYMBOLS * SAMPLES_PER_SYMBOL };
 
 static void slice_phase_tracked(const struct complex_sample *symbols, double phase, size_t half_window, char *bits)

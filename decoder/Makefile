@@ -11,7 +11,8 @@ TEST_RUNNER ?=
 DECODER = $(BUILD_DIR)/thaumas-decoder
 MOCK_TEST = $(BUILD_DIR)/test-live-ring
 PPS_TEST = $(BUILD_DIR)/test-pps-clock
-OBJECTS = $(addprefix $(BUILD_DIR)/,fpga_ring.o replay.o offline_decode.o live_ring.o live_device.o decode_worker.o feeder.o status.o pps_clock.o)
+IRA_FEED_TEST = $(BUILD_DIR)/test-ira-feed
+OBJECTS = $(addprefix $(BUILD_DIR)/,fpga_ring.o replay.o offline_decode.o live_ring.o live_device.o decode_worker.o feeder.o status.o pps_clock.o ira_feed.o)
 
 .PHONY: all check clean lint sanitize
 
@@ -53,11 +54,15 @@ $(MOCK_TEST): tests/test_live_ring.c $(BUILD_DIR)/fpga_ring.o $(BUILD_DIR)/live_
 $(PPS_TEST): tests/test_pps_clock.c $(BUILD_DIR)/pps_clock.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF "$@.d" -MT "$@" $(LDFLAGS) -I. -o "$@" $(filter %.c %.o,$^) -lm $(LDLIBS)
 
--include $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d
+$(IRA_FEED_TEST): tests/test_ira_feed.c $(BUILD_DIR)/ira_feed.o $(BUILD_DIR)/feeder.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF "$@.d" -MT "$@" $(LDFLAGS) -I. -o "$@" $(filter %.c %.o,$^) -lm -pthread $(LDLIBS)
 
-check: $(DECODER) $(MOCK_TEST) $(PPS_TEST)
+-include $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d $(IRA_FEED_TEST).d
+
+check: $(DECODER) $(MOCK_TEST) $(PPS_TEST) $(IRA_FEED_TEST)
 	$(TEST_RUNNER) "$(abspath $(MOCK_TEST))"
 	$(TEST_RUNNER) "$(abspath $(PPS_TEST))"
+	$(TEST_RUNNER) "$(abspath $(IRA_FEED_TEST))"
 	THAUMAS_TEST_DECODER="$(abspath $(DECODER))" THAUMAS_TEST_RUNNER="$(TEST_RUNNER)" $(PYTHON) -B -m unittest discover -s tests
 
 lint:
@@ -72,4 +77,5 @@ sanitize:
 	$(MAKE) check BUILD_DIR=build/sanitize CFLAGS='-O1 -g -std=c11 $(SANITIZE_FLAGS)' LDFLAGS='$(SANITIZE_FLAGS)'
 
 clean:
-	$(RM) $(DECODER) $(MOCK_TEST) $(PPS_TEST) $(OBJECTS) $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d
+	$(RM) $(DECODER) $(MOCK_TEST) $(PPS_TEST) $(IRA_FEED_TEST) $(OBJECTS) $(OBJECTS:.o=.d) $(MOCK_TEST).d $(PPS_TEST).d \
+		$(IRA_FEED_TEST).d

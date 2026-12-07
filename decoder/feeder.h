@@ -91,6 +91,12 @@ enum {
 };
 bool feeder_tune_tcp_socket(int fd);
 
+/* The feeds' time gate: the system clock is past 2025 and SYNC_FILE (if not NULL) exists. */
+bool feeder_clock_synced(const char *sync_file);
+/* HOST as a dotted quad, or an A record from the first nameserver in /etc/resolv.conf (2 s timeout). */
+struct in_addr;
+bool feeder_resolve_ipv4(const char *host, struct in_addr *out);
+
 /* Parse "tcp:HOST:PORT", "udp:HOST:PORT" (toolkit) or, with application = true, "udp:HOST:PORT". */
 bool feeder_parse_endpoint(const char *text, bool application, struct feed_endpoint *endpoint);
 

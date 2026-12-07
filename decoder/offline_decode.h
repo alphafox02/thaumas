@@ -105,6 +105,44 @@ bool recover_ida_hints(const struct fpga_iq_sample *samples, size_t count, const
 bool recover_ida_wide(const struct fpga_iq_sample *samples, size_t count, bool allow_uplink,
                       struct recovered_ida *result, bool *uplink);
 
+/* Ring-alert diagnostics: the IRA header of a downlink-UW burst, read at
+ * the FPGA's downlink frame-start hints with the plain search's filter, sync fit and slicer.
+ * Only the sync and the header are sliced; the paging after them is never read. */
+enum { IRA_FRAME_SYMBOLS = 12 + 48 }; /* UW and header */
+struct ira_header {
+    unsigned sat, beam, rai, unk, sb;
+    int x, y, z;           /* ECEF, 4 km units */
+    bool satellite;        /* |xyz| > 1700 units: the satellite's position, else its beam's footprint */
+    unsigned corrected[3]; /* bits corrected per codeword, the parity bit included */
+};
+struct ira_candidate {
+    char bits[2 * IRA_FRAME_SYMBOLS + 1];
+    size_t symbols;     /* sliced: IRA_FRAME_SYMBOLS, or fewer where the capture ends */
+    size_t sync_sample; /* first UW sample, as in struct recovered_ida */
+    double sync_energy;
+    int residual_hz;
+    unsigned sync_bit_errors;
+    const char *reject; /* NULL: valid; else "truncated", "bch", "parity", "rai", "position", "corrections" */
+    struct ira_header header;
+    double phase;         /* the read's phase step, rad/symbol (residual_hz unrounded) */
+    double filter_center; /* the centre of the filter it was read through, rad/symbol (0: plain) */
+    /* Valid reads: the carrier measured over the whole frame, not the UW alone (recover_ira). No
+     * symbol after the header is decided: the fourth power removes the modulation. */
+    bool has_frame_frequency;
+    double frame_residual_hz; /* as residual_hz: the offset from the burst's channel */
+    double frame_sigma_hz;    /* its standard deviation (calibrated, see ira_frame_frequency) */
+    double frame_crlb_hz;     /* the Cramer-Rao bound at the frame's own SNR, before calibration */
+    size_t frame_symbols;     /* symbols the estimate spans, from the first UW symbol */
+    bool frame_ambiguous;     /* two header-span peaks were close: both were tried on the frame */
+};
+/* NULL and HEADER filled when all three codewords pass; else the reason. BITS: UW-first frame bits. */
+const char *decode_ira_header(const char *bits, size_t symbols, struct ira_header *header);
+/* False without a sync; otherwise the valid read with the fewest corrected bits (more than one in a
+ * codeword: rejected, "corrections"), else the read that got furthest through the checks (its reject
+ * says why). */
+bool recover_ira(const struct fpga_iq_sample *samples, size_t count, const size_t *offsets, size_t hint_count,
+                 struct ira_candidate *result);
+
 /* Decode assembled SBD payloads in transport order. */
 int decode_sbd_acars(int count, char *const hex[]);
 int decode_synthetic_ida_acars(const uint8_t *message, size_t length, const uint32_t *epoch);

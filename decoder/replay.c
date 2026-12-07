@@ -4,6 +4,7 @@
 
 #include "decode_worker.h"
 #include "feeder.h"
+#include "ira_feed.h"
 #include "status.h"
 #include "fpga_ring.h"
 #include "ladder_history.h"
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -193,6 +195,11 @@ struct replay_options {
     struct feeder_config feed;
     bool status_files;
     const char *status_dir;
+    const char *ira_path;           /* --ira-output: ring-alert headers */
+    FILE **ira_out;                 /* opened once by main for every input; a rotation replaces it */
+    unsigned long ira_rotate_bytes; /* --ira-rotate-bytes: 0 never (replay default) */
+    double ira_band_hz[2];          /* --ira-band: FPGA carriers searched for them */
+    struct ira_feed *ira_feed;      /* --feed-ira: started once by main for every input */
 };
 
 /* "INDEX@SECONDS[.FRACTION]": a sample index and the UTC time it was current (up to nanoseconds). */
@@ -262,6 +269,51 @@ static int parse_feed_option(int argc, char **argv, int *i, struct feeder_config
         feed->queue = (unsigned)n;
     }
     return 1;
+}
+
+/* --feed-ira udp:HOST:PORT (one endpoint) and --feed-ira-interval SECONDS, shared by live and replay.
+ * Returns 1 if consumed (advancing *i), 0 if not one of them, -1 on an invalid value. */
+static int parse_ira_feed_option(int argc, char **argv, int *i, const char **endpoint, double *interval_s,
+                                 const char *command)
+{
+    const char *option = argv[*i];
+    bool feed = strcmp(option, "--feed-ira") == 0, interval = strcmp(option, "--feed-ira-interval") == 0;
+    if (!feed && !interval)
+        return 0;
+    if (*i + 1 >= argc) {
+        fprintf(stderr, "%s: %s needs a value\n", command, option);
+        return -1;
+    }
+    const char *value = argv[++*i];
+    if (feed) {
+        struct feed_endpoint parsed;
+        if (*endpoint || !feeder_parse_endpoint(value, true, &parsed)) {
+            fprintf(stderr, "%s: --feed-ira needs udp:HOST:PORT (one endpoint)\n", command);
+            return -1;
+        }
+        *endpoint = value;
+        return 1;
+    }
+    char *end = NULL;
+    double seconds = strtod(value, &end);
+    if (!*value || *end || !(seconds >= 0 && seconds <= 86400)) {
+        fprintf(stderr, "%s: --feed-ira-interval needs SECONDS, 0 to 86400\n", command);
+        return -1;
+    }
+    *interval_s = seconds;
+    return 1;
+}
+
+static void write_ira_feed_summary(const char *command, const struct ira_feed *feed)
+{
+    if (!feed)
+        return;
+    struct ira_feed_counts c = ira_feed_counts(feed);
+    fprintf(stderr,
+            "%s: ira_feed_sent=%" PRIu64 " ira_feed_held=%" PRIu64 " ira_feed_confirmed=%" PRIu64
+            " ira_feed_unconfirmed_dropped=%" PRIu64 " ira_feed_thinned=%" PRIu64 " ira_feed_send_errors=%" PRIu64
+            " ira_feed_no_time=%" PRIu64 "\n",
+            command, c.sent, c.held, c.confirmed, c.unconfirmed_dropped, c.thinned, c.send_errors, c.no_time);
 }
 
 /* Queue depth in time: blocks of 128 records at 30 MB/s of 160-byte IQ records. */
@@ -381,6 +433,15 @@ struct replay_state {
     void *pps_device;
     const char *pps_marker;
     uint64_t latest_index;
+    /* Ring-alert diagnostics, opt-in (--ira-output): bursts in the band that gave no IDA frame
+     * are read again at their downlink hints for an IRA header; results go to ira_out only. */
+    FILE *ira_out;
+    double ira_band_hz[2];
+    uint64_t ira_band_bursts, ira_unhinted, ira_sync_misses, ira_valid, ira_rejected, ira_cpu_ns;
+    /* Live: ira_out is moved to PATH.1 at ira_rotate_bytes (0: never, replay). */
+    const char *ira_path;
+    uint64_t ira_rotate_bytes, ira_bytes, ira_rotations, ira_write_errors;
+    struct ira_feed *ira_feed; /* --feed-ira: valid headers to a local UDP endpoint */
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -873,6 +934,183 @@ static struct ida_origin ida_source(const struct replay_state *replay, const str
     };
 }
 
+/* --ira-band LOW_HZ HIGH_HZ: both positive, low below high. */
+static bool parse_ira_band(const char *low, const char *high, double band[2])
+{
+    char *end_low, *end_high;
+    band[0] = strtod(low, &end_low);
+    band[1] = strtod(high, &end_high);
+    return !*end_low && !*end_high && band[0] > 0 && band[1] > band[0];
+}
+
+enum { IRA_ROTATE_BYTES = 4 * 1024 * 1024 }; /* live: two files of at most 4 MiB in RAM (/tmp) */
+
+/* --ira-output never overwrites (the recording itself, say): replay refuses an existing file; live
+ * keeps one previous file, renaming an existing regular file to PATH.1 (replacing an older one). */
+static FILE *open_ira_output(const char *path, bool keep_previous, const char *command)
+{
+    struct stat info;
+    if (keep_previous && lstat(path, &info) == 0) {
+        char previous[4096];
+        int n = snprintf(previous, sizeof previous, "%s.1", path);
+        if (!S_ISREG(info.st_mode) || n < 0 || (size_t)n >= sizeof previous || rename(path, previous) != 0) {
+            fprintf(stderr, "%s: --ira-output %s exists and cannot be moved to %s.1\n", command, path, path);
+            return NULL;
+        }
+    }
+    FILE *file = fopen(path, "wx");
+    if (!file) {
+        fprintf(stderr, "%s: --ira-output %s: %s%s\n", command, path, strerror(errno),
+                errno == EEXIST ? " (it never overwrites a file)" : "");
+        return NULL;
+    }
+    return file;
+}
+
+/* One diagnostics line: a validated header ("ira") or the reason it failed ("ira_reject"). */
+static void ira_write_line(struct replay_state *replay, const struct ira_candidate *read, uint64_t sync_index,
+                           double carrier_hz, uint32_t burst_id, uint8_t slot)
+{
+    const struct ira_header *h = &read->header;
+    char line[1024];
+    size_t n = 0;
+#define IRA_APPEND(...)                                                                                                \
+    do {                                                                                                               \
+        int add_ = n < sizeof line ? snprintf(line + n, sizeof line - n, __VA_ARGS__) : 0;                             \
+        n = add_ > 0 ? n + (size_t)add_ : sizeof line;                                                                 \
+    } while (0)
+    IRA_APPEND("{\"kind\":\"%s\",\"slot\":%u,\"burst_id\":%" PRIu32, read->reject ? "ira_reject" : "ira",
+               (unsigned)slot, burst_id);
+    if (replay->has_epoch)
+        IRA_APPEND(",\"capture_epoch\":%" PRIu32, replay->capture_epoch);
+    int64_t utc_ns = 0;
+    enum pps_quality quality = pps_clock_time(&replay->pps, sync_index, replay->capture_epoch, &utc_ns);
+    if (quality != PPS_UNANCHORED) {
+        char utc[40];
+        pps_format_utc(utc_ns, utc, sizeof utc);
+        IRA_APPEND(",\"rx_time_utc\":\"%s\",\"time_quality\":\"%s\"", utc, pps_quality_name(quality));
+    }
+    IRA_APPEND(",\"sync_sample_index\":%" PRIu64 ",\"carrier_hz\":%.1f,\"residual_hz\":%d,\"sync_bit_errors\":%u",
+               sync_index, carrier_hz, read->residual_hz, read->sync_bit_errors);
+    if (read->reject) {
+        IRA_APPEND(",\"reason\":\"%s\",\"symbols\":%zu", read->reject, read->symbols);
+    } else {
+        double radial = sqrt((double)h->x * h->x + (double)h->y * h->y);
+        IRA_APPEND(",\"corrected_bits\":[%u,%u,%u],\"sat\":%u,\"beam\":%u,\"position_type\":\"%s\""
+                   ",\"xyz_4km\":[%d,%d,%d],\"lat\":%.3f,\"lon\":%.3f,\"rai\":%u,\"unk\":%u,\"sb\":%u",
+                   h->corrected[0], h->corrected[1], h->corrected[2], h->sat, h->beam,
+                   h->satellite ? "satellite" : "footprint", h->x, h->y, h->z, atan2(h->z, radial) * 180 / M_PI,
+                   atan2(h->y, h->x) * 180 / M_PI, h->rai, h->unk, h->sb);
+        IRA_APPEND(",\"sig_level\":%.2f", read->sync_energy > 0 ? 10 * log10(read->sync_energy / 12.0) - 90.3 : 0);
+        if (read->has_frame_frequency)
+            IRA_APPEND(",\"frame_residual_hz\":%.2f,\"frame_sigma_hz\":%.2f,\"frame_crlb_hz\":%.3f"
+                       ",\"frame_symbols\":%zu,\"frame_ambiguous\":%s",
+                       read->frame_residual_hz, read->frame_sigma_hz, read->frame_crlb_hz, read->frame_symbols,
+                       read->frame_ambiguous ? "true" : "false");
+    }
+    IRA_APPEND(",\"header_bits_msb_first\":\"%s\"}\n", read->bits);
+#undef IRA_APPEND
+    if (n >= sizeof line) { /* cannot happen with these fields; never write a cut line */
+        ++replay->ira_write_errors;
+        return;
+    }
+    if (fwrite(line, 1, n, replay->ira_out) != n)
+        ++replay->ira_write_errors;
+    replay->ira_bytes += n;
+    if (replay->ira_rotate_bytes) {
+        /* Live: whole lines reach the file at once, and past the cap PATH becomes PATH.1 and a new PATH
+         * starts. If that fails the IRA output stops; the aircraft path is unaffected. */
+        if (fflush(replay->ira_out))
+            ++replay->ira_write_errors;
+        if (replay->ira_bytes >= replay->ira_rotate_bytes) {
+            if (fclose(replay->ira_out))
+                ++replay->ira_write_errors;
+            replay->ira_out = open_ira_output(replay->ira_path, true, "ira");
+            replay->ira_bytes = 0;
+            if (replay->ira_out)
+                ++replay->ira_rotations;
+            else
+                ++replay->ira_write_errors;
+        }
+    }
+}
+
+/* A valid header to the local feed (ira_feed.h), with the burst's time: the PPS time of the sync,
+ * else the system clock now. */
+static void ira_feed_header(struct replay_state *replay, const struct ira_candidate *read, uint64_t sync_index,
+                            double carrier_hz)
+{
+    const struct ira_header *h = &read->header;
+    struct ira_feed_decode decode = {
+        .sat = h->sat,
+        .beam = h->beam,
+        .sb = h->sb,
+        .corrected = h->corrected[0] + h->corrected[1] + h->corrected[2],
+        .satellite = h->satellite,
+        .x = h->x,
+        .y = h->y,
+        .z = h->z,
+        /* the carrier measured over the whole frame, else the UW's (a valid read always has the frame's) */
+        .freq_hz = carrier_hz + (read->has_frame_frequency ? read->frame_residual_hz : read->residual_hz),
+        .freq_sigma_hz = read->has_frame_frequency ? read->frame_sigma_hz : 0,
+        /* the ACARS feeds' relative level: the sync-word energy (12 symbols) in dB */
+        .level_db = read->sync_energy > 0 ? 10 * log10(read->sync_energy / 12.0) - 90.3 : 0,
+        .sync_index = sync_index,
+        .epoch = replay->capture_epoch,
+    };
+    if (pps_clock_time(&replay->pps, sync_index, replay->capture_epoch, &decode.utc_ns) == PPS_UNANCHORED) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        decode.utc_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+    }
+    ira_feed_decode(replay->ira_feed, &decode);
+}
+
+static void ira_read(struct replay_state *replay, const struct burst_samples *input,
+                     const struct fpga_iq_sample *samples, double carrier_hz, uint32_t burst_id, uint8_t slot)
+{
+    if (replay->ira_feed) /* time passes for the held decodes, ring alert or not */
+        ira_feed_advance(replay->ira_feed, input->first_index, replay->capture_epoch);
+    if (!input->downlink_hints.count) {
+        ++replay->ira_unhinted;
+        return;
+    }
+    struct ira_candidate read;
+    if (!recover_ira(samples, input->count, input->downlink_hints.samples, input->downlink_hints.count, &read)) {
+        ++replay->ira_sync_misses;
+        return;
+    }
+    if (read.reject)
+        ++replay->ira_rejected;
+    else
+        ++replay->ira_valid;
+    uint64_t sync_index = input->first_index + read.sync_sample * ADC_TICKS_PER_SAMPLE;
+    if (replay->ira_out)
+        ira_write_line(replay, &read, sync_index, carrier_hz, burst_id, slot);
+    if (replay->ira_feed && !read.reject)
+        ira_feed_header(replay, &read, sync_index, carrier_hz);
+}
+
+/* After the aircraft search missed a burst in the band: its ring-alert header, if any, to the
+ * diagnostics file (--ira-output) and the local feed (--feed-ira). Nothing else changes; paging is
+ * never read. */
+static void ira_candidate(struct replay_state *replay, const struct burst_samples *input,
+                          const struct fpga_iq_sample *samples, uint32_t burst_id, uint8_t slot)
+{
+    double carrier_hz = replay->lo_hz - (double)input->frequency_offset * (12500000.0 / 4294967296.0);
+    if (carrier_hz < replay->ira_band_hz[0] || carrier_hz > replay->ira_band_hz[1])
+        return;
+    ++replay->ira_band_bursts;
+    uint64_t started = thread_cpu_ns();
+    ira_read(replay, input, samples, carrier_hz, burst_id, slot);
+    uint64_t elapsed = stage_elapsed(started, thread_cpu_ns());
+    replay->ira_cpu_ns += elapsed;
+    /* The live ladder's CPU budget counts this thread's CPU in the second: leave this work out of it,
+     * so the aircraft search never gets less budget with the ring-alert options. */
+    if (replay->bounded)
+        replay->bounded->budget_cpu_mark += elapsed;
+}
+
 static bool recover_hinted(struct replay_state *replay, const struct burst_samples *input,
                            const struct fpga_iq_sample *samples, struct recovered_ida *recovered, bool *uplink)
 {
@@ -918,6 +1156,8 @@ static void recover_live_fragment(struct replay_state *replay, const struct fram
         replay->timing->search_ns += stage_elapsed(started, thread_cpu_ns());
     if (!found) {
         ++replay->sync_misses;
+        if (replay->ira_out || replay->ira_feed)
+            ira_candidate(replay, input, frame->samples, record->data.iq.burst_id, record->slot);
         return;
     }
     ++replay->frame_candidates;
@@ -1143,6 +1383,8 @@ static void recover_held(struct replay_state *replay)
         bounded->ready[at] = ida;
     } else {
         ++replay->sync_misses;
+        if (replay->ira_out || replay->ira_feed)
+            ira_candidate(replay, &burst->input, burst->samples, burst->id, burst->slot);
     }
     release_held(bounded, burst);
 }
@@ -1525,7 +1767,7 @@ static void publish_status(struct replay_state *replay)
 {
     if (!replay->status)
         return;
-    const struct status_counters counters = {
+    struct status_counters counters = {
         .bursts_started = replay->bursts_started,
         .bursts_searched = replay->bursts_searched,
         .bursts_hinted = replay->bursts_hinted,
@@ -1538,7 +1780,23 @@ static void publish_status(struct replay_state *replay)
                          : -1,
         .pps_ppb = llround(pps_clock_ppm(&replay->pps) * 1000),
         .pps_offset_us = replay->pps.stats.has_offset ? llround(replay->pps.stats.offset_ms * 1000) : STATUS_NO_OFFSET,
+        .ira = replay->ira_band_hz[1] > 0,
+        .ira_valid = replay->ira_valid,
+        .ira_rejected = replay->ira_rejected,
+        .ira_no_sync = replay->ira_sync_misses,
+        .ira_unhinted = replay->ira_unhinted,
+        .ira_feed = replay->ira_feed != NULL,
     };
+    if (replay->ira_feed) {
+        struct ira_feed_counts feed = ira_feed_counts(replay->ira_feed);
+        counters.ira_sent = feed.sent;
+        counters.ira_held = feed.held;
+        counters.ira_confirmed = feed.confirmed;
+        counters.ira_unconfirmed_dropped = feed.unconfirmed_dropped;
+        counters.ira_thinned = feed.thinned;
+        counters.ira_send_errors = feed.send_errors;
+        counters.ira_no_time = feed.no_time;
+    }
     status_publish(replay->status, &counters);
 }
 
@@ -1680,6 +1938,11 @@ static int replay_records(int input, const struct replay_options *options)
         .ladder_level = options->ladder_max,
         .hint_track = options->hint_track,
         .slot_count = options->slot_count,
+        .ira_out = options->ira_out ? *options->ira_out : NULL,
+        .ira_band_hz = {options->ira_band_hz[0], options->ira_band_hz[1]},
+        .ira_path = options->ira_path,
+        .ira_rotate_bytes = options->ira_rotate_bytes,
+        .ira_feed = options->ira_feed,
     };
     if (options->has_takeover_index)
         set_takeover_index(&replay, options->takeover_index);
@@ -1862,6 +2125,8 @@ static int replay_records(int input, const struct replay_options *options)
     clear_bounded(replay.bounded);
     if (!stop_requested && !io_failure)
         flush_acars_chains(&replay.sbd, "end_of_input");
+    if (replay.ira_feed) /* end of input: held ring alerts are dropped */
+        ira_feed_finish(replay.ira_feed);
     feeder_stop(feeder, "replay", stderr);
     replay.sbd.feeder = NULL;
     publish_status(&replay);
@@ -1936,6 +2201,21 @@ static int replay_records(int input, const struct replay_options *options)
                 " acars_formatter_mismatches=%" PRIu64 "\n",
                 replay.sbd.acars_chains_complete, replay.sbd.acars_chains_incomplete, replay.sbd.acars_block_duplicates,
                 replay.sbd.acars_chain_evictions, replay.sbd.acars_formatter_mismatches);
+    }
+    if (options->ira_path && options->ira_out) {
+        *options->ira_out = replay.ira_out; /* NULL if a rotation failed: the output stopped */
+        if (!replay.ira_out || fflush(replay.ira_out) || ferror(replay.ira_out) || replay.ira_write_errors) {
+            fprintf(stderr, "replay: cannot write %s\n", options->ira_path);
+            io_failure = true;
+        }
+    }
+    if (options->ira_path || options->ira_feed) {
+        fprintf(stderr,
+                "replay: ira_band_bursts=%" PRIu64 " ira_unhinted=%" PRIu64 " ira_sync_misses=%" PRIu64
+                " ira_valid=%" PRIu64 " ira_rejected=%" PRIu64 " ira_cpu_ns=%" PRIu64 " ira_rotations=%" PRIu64
+                " ira_write_errors=%" PRIu64 "\n",
+                replay.ira_band_bursts, replay.ira_unhinted, replay.ira_sync_misses, replay.ira_valid,
+                replay.ira_rejected, replay.ira_cpu_ns, replay.ira_rotations, replay.ira_write_errors);
     }
     if (stop_requested)
         return 128 + SIGTERM;
@@ -2307,6 +2587,11 @@ static int live_main(int argc, char **argv)
     bool status_files = true; /* live default; replay stays off */
     const char *status_dir = NULL;
     struct fallback_config fallback = {.rate = DEFAULT_FALLBACK_RATE, .limit = DEFAULT_FALLBACK_LIMIT};
+    const char *ira_path = NULL;          /* --ira-output: ring-alert diagnostics to a local file only */
+    const char *ira_feed_endpoint = NULL; /* --feed-ira: ring alerts to a local UDP endpoint only */
+    double ira_feed_interval = 0;
+    double ira_band_hz[2] = {0, 0};
+    unsigned long ira_rotate_bytes = IRA_ROTATE_BYTES;
     for (int i = 2; i < argc; ++i) {
         const char *option = argv[i];
         if (strcmp(option, "--pin-threads") == 0) {
@@ -2326,6 +2611,8 @@ static int live_main(int argc, char **argv)
             continue;
         }
         int feed_option = parse_feed_option(argc, argv, &i, &feed, "live");
+        if (!feed_option)
+            feed_option = parse_ira_feed_option(argc, argv, &i, &ira_feed_endpoint, &ira_feed_interval, "live");
         if (feed_option < 0)
             return 2;
         if (feed_option)
@@ -2404,6 +2691,31 @@ static int live_main(int argc, char **argv)
         }
         if (strcmp(option, "--stage-timing") == 0) {
             stage_timing = true;
+            continue;
+        }
+        if (strcmp(option, "--ira-output") == 0) {
+            ++i;
+            if (i == argc) {
+                fputs("live: --ira-output needs a file\n", stderr);
+                return 2;
+            }
+            ira_path = argv[i];
+            continue;
+        }
+        if (strcmp(option, "--ira-rotate-bytes") == 0) {
+            ++i;
+            if (i == argc || !parse_unsigned(argv[i], &ira_rotate_bytes) || !ira_rotate_bytes) {
+                fputs("live: --ira-rotate-bytes needs a positive size\n", stderr);
+                return 2;
+            }
+            continue;
+        }
+        if (strcmp(option, "--ira-band") == 0) {
+            if (i + 2 >= argc || !parse_ira_band(argv[i + 1], argv[i + 2], ira_band_hz)) {
+                fputs("live: --ira-band needs LOW_HZ HIGH_HZ, low below high\n", stderr);
+                return 2;
+            }
+            i += 2;
             continue;
         }
         if (strcmp(option, "--ida-search") == 0) {
@@ -2486,6 +2798,23 @@ static int live_main(int argc, char **argv)
               stderr);
         return 2;
     }
+    bool ira = ira_path || ira_feed_endpoint;
+    if (ira_band_hz[1] && !ira) {
+        fputs("live: --ira-band requires --ira-output or --feed-ira\n", stderr);
+        return 2;
+    }
+    if (ira_feed_interval > 0 && !ira_feed_endpoint) {
+        fputs("live: --feed-ira-interval requires --feed-ira\n", stderr);
+        return 2;
+    }
+    if (ira && (!lo_hz || !bounded)) {
+        fputs("live: --ira-output and --feed-ira require --lo-hz and --ida-search bounded\n", stderr);
+        return 2;
+    }
+    if (ira && !ira_band_hz[1]) { /* the ring-alert channel, 1626.2708 MHz, with Doppler */
+        ira_band_hz[0] = 1626200000.0;
+        ira_band_hz[1] = 1626350000.0;
+    }
     static const char *const hint_track_names[] = {"off", "track", "track-wide"};
     fprintf(stderr, "live: ida_search=%s search_ladder=%d hint_track=%s\n", bounded ? "bounded" : "full", ladder_max,
             hint_track_names[hint_track]);
@@ -2532,7 +2861,10 @@ static int live_main(int argc, char **argv)
                                             .heartbeat_interval_min = UINT64_MAX,
                                             .sink = &sink,
                                             .trace_counters = trace,
-                                            .slot_count = slots};
+                                            .slot_count = slots,
+                                            .ira_band_hz = {ira_band_hz[0], ira_band_hz[1]},
+                                            .ira_path = ira_path,
+                                            .ira_rotate_bytes = ira_rotate_bytes};
     if (bounded) {
         decoder->replay.bounded = calloc(1, sizeof *decoder->replay.bounded);
         if (!decoder->replay.bounded) {
@@ -2570,6 +2902,23 @@ static int live_main(int argc, char **argv)
     decoder->replay.status = status_writer;
     decoder->replay.sbd.status = status_writer;
     decoder->status = status_writer;
+    if (ira_path) {
+        /* Before the decode thread starts. A file problem never stops the aircraft decoder. */
+        decoder->replay.ira_out = open_ira_output(ira_path, true, "live");
+        fprintf(stderr, "live: ira_output=%s ira_band_hz=%.0f-%.0f rotate_bytes=%lu %s\n", ira_path, ira_band_hz[0],
+                ira_band_hz[1], ira_rotate_bytes, decoder->replay.ira_out ? "(experimental)" : "disabled: cannot open");
+    }
+    if (ira_feed_endpoint) {
+        /* Also before the decode thread starts, the address resolved once. A failure never stops the
+         * aircraft decoder: the ring-alert feed is left off. */
+        const struct ira_feed_config config = {.endpoint = ira_feed_endpoint,
+                                               .station = feed.station,
+                                               .sync_file = feed.sync_file ? feed.sync_file : LIVE_TIME_MARKER,
+                                               .interval_s = ira_feed_interval};
+        decoder->replay.ira_feed = ira_feed_start(&config, stderr);
+        fprintf(stderr, "live: feed_ira=%s interval_s=%g ira_band_hz=%.0f-%.0f %s\n", ira_feed_endpoint,
+                ira_feed_interval, ira_band_hz[0], ira_band_hz[1], decoder->replay.ira_feed ? "on" : "disabled");
+    }
     int status = EXIT_FAILURE;
     if (use_worker) {
         const struct decode_callbacks callbacks = {.epoch = apply_live_epoch,
@@ -2634,6 +2983,10 @@ static int live_main(int argc, char **argv)
     clear_bounded(replay->bounded);
     feeder_stop(feeder, "live", stderr);
     decoder->replay.sbd.feeder = NULL;
+    if (decoder->replay.ira_feed) { /* the decode thread has finished: held ring alerts are dropped */
+        ira_feed_finish(decoder->replay.ira_feed);
+        publish_status(&decoder->replay);
+    }
     status_stop(status_writer, "live"); /* its last tick still reads the stopped feeder's final counters */
     feeder_free(feeder);
     decoder->replay.status = NULL;
@@ -2644,6 +2997,19 @@ static int live_main(int argc, char **argv)
     write_ladder_live_summary("live", &decoder->replay);
     write_continuity_summary("live", replay);
     write_stage_summary(stages);
+    if (ira_path && decoder->replay.ira_out && fclose(decoder->replay.ira_out))
+        ++decoder->replay.ira_write_errors;
+    if (ira) {
+        fprintf(stderr,
+                "live: ira_band_bursts=%" PRIu64 " ira_unhinted=%" PRIu64 " ira_sync_misses=%" PRIu64
+                " ira_valid=%" PRIu64 " ira_rejected=%" PRIu64 " ira_cpu_ns=%" PRIu64 " ira_rotations=%" PRIu64
+                " ira_write_errors=%" PRIu64 "\n",
+                replay->ira_band_bursts, replay->ira_unhinted, replay->ira_sync_misses, replay->ira_valid,
+                replay->ira_rejected, replay->ira_cpu_ns, replay->ira_rotations, replay->ira_write_errors);
+    }
+    write_ira_feed_summary("live", decoder->replay.ira_feed);
+    ira_feed_free(decoder->replay.ira_feed);
+    decoder->replay.ira_feed = NULL;
     release_bounded(replay->bounded);
     free_frames(decoder->frames, slots);
     free(decoder);
@@ -2700,6 +3066,19 @@ static void usage(FILE *stream)
           "--fallback-samples-per-second N sets the bounded fallback budget (default 120000; 0 disables).\n"
           "--fallback-max-samples N caps each bounded fallback attempt (default 4096).\n"
           "--search-trace prints bounded replay acquisition outcomes to stderr.\n"
+          "--ira-output FILE (experimental ring-alert diagnostics; needs --lo-hz and a hint search such as\n"
+          "--ida-search bounded; replay and live) reads bursts in --ira-band LOW_HZ HIGH_HZ (default 1626200000\n"
+          "1626350000) that gave no IDA frame again at their downlink hints and writes one JSON line per sync to\n"
+          "FILE only: the IRA header (satellite, beam, position) when its BCH and parity checks pass, else the\n"
+          "reason; paging is never read. Nothing else changes. FILE is never overwritten: replay refuses an\n"
+          "existing file; live moves it to FILE.1 first. --ira-rotate-bytes N (live default 4194304, replay\n"
+          "none) moves FILE to FILE.1 past N bytes, so at most two files are kept.\n",
+          stream);
+    fputs("--feed-ira udp:HOST:PORT (one endpoint; same needs and band as --ira-output) sends each valid IRA\n"
+          "header as one JSON datagram, {\"iridium\":{...,\"ira\":{...}}}, to that endpoint only, never to the\n"
+          "ACARS feeds: at once with no corrected bits, else only once another decode within 10 s confirms it\n"
+          "(the same satellite, position type and footprint beam, the position within 2|dt|+3 units of 4 km).\n"
+          "--feed-ira-interval SECONDS sends at most one per satellite (or satellite and beam) per interval.\n"
           "--verbose-continuity prints every IQ discontinuity and incomplete burst.\n"
           "--stage-timing reports sampled input, parser and record CPU and measured search and event CPU.\n"
           "Live --ring-copy-64 opts into aligned 64-bit DDR reads with --ring-batch.\n"
@@ -2752,6 +3131,8 @@ int main(int argc, char **argv)
                                      .fallback = {.rate = DEFAULT_FALLBACK_RATE, .limit = DEFAULT_FALLBACK_LIMIT},
                                      .ladder_max = -1};
     bool has_fallback_option = false;
+    const char *ira_feed_endpoint = NULL; /* --feed-ira */
+    double ira_feed_interval = 0;
     while (path_index < argc) {
         const char *option = argv[path_index];
         if (strcmp(option, "--decode-worker") == 0) {
@@ -2775,6 +3156,9 @@ int main(int argc, char **argv)
             continue;
         }
         int feed_option = parse_feed_option(argc, argv, &path_index, &options.feed, "replay");
+        if (!feed_option)
+            feed_option =
+                parse_ira_feed_option(argc, argv, &path_index, &ira_feed_endpoint, &ira_feed_interval, "replay");
         if (feed_option < 0)
             return 2;
         if (feed_option) {
@@ -2838,6 +3222,33 @@ int main(int argc, char **argv)
             }
             options.has_pps_anchor = true;
             path_index += 2;
+            continue;
+        }
+        if (strcmp(option, "--ira-output") == 0) {
+            if (argc - path_index < 3) {
+                fputs("replay: --ira-output needs an output file\n", stderr);
+                return 2;
+            }
+            options.ira_path = argv[path_index + 1];
+            path_index += 2;
+            continue;
+        }
+        if (strcmp(option, "--ira-rotate-bytes") == 0) {
+            if (argc - path_index < 3 || !parse_unsigned(argv[path_index + 1], &options.ira_rotate_bytes) ||
+                !options.ira_rotate_bytes) {
+                fputs("replay: --ira-rotate-bytes needs a positive size\n", stderr);
+                return 2;
+            }
+            path_index += 2;
+            continue;
+        }
+        if (strcmp(option, "--ira-band") == 0) {
+            if (argc - path_index < 4 ||
+                !parse_ira_band(argv[path_index + 1], argv[path_index + 2], options.ira_band_hz)) {
+                fputs("replay: --ira-band needs LOW_HZ HIGH_HZ, low below high\n", stderr);
+                return 2;
+            }
+            path_index += 3;
             continue;
         }
         if (strcmp(option, "--search-trace") == 0) {
@@ -2941,6 +3352,30 @@ int main(int argc, char **argv)
         fputs("replay: hint search requires IDA, SBD, or ACARS recovery\n", stderr);
         return 2;
     }
+    bool ira = options.ira_path || ira_feed_endpoint;
+    if (options.ira_rotate_bytes && !options.ira_path) {
+        fputs("replay: --ira-rotate-bytes requires --ira-output\n", stderr);
+        return 2;
+    }
+    if (options.ira_band_hz[1] && !ira) {
+        fputs("replay: --ira-band requires --ira-output or --feed-ira\n", stderr);
+        return 2;
+    }
+    if (ira_feed_interval > 0 && !ira_feed_endpoint) {
+        fputs("replay: --feed-ira-interval requires --feed-ira\n", stderr);
+        return 2;
+    }
+    if (ira && (!needs_ida(options.output) || !options.lo_hz || options.search == IDA_SEARCH_FULL)) {
+        /* The full search keeps no downlink hints, and candidates are read only at hints. */
+        fputs("replay: --ira-output and --feed-ira require --lo-hz, IDA, SBD, or ACARS recovery and a hint search"
+              " (--ida-search bounded, as live)\n",
+              stderr);
+        return 2;
+    }
+    if (ira && !options.ira_band_hz[1]) { /* the ring-alert channel, 1626.2708 MHz, with Doppler */
+        options.ira_band_hz[0] = 1626200000.0;
+        options.ira_band_hz[1] = 1626350000.0;
+    }
     if (options.search != IDA_SEARCH_BOUNDED && (has_fallback_option || options.fallback.trace)) {
         fputs("replay: fallback settings and --search-trace require --ida-search bounded\n", stderr);
         return 2;
@@ -2992,6 +3427,25 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    FILE *ira_file = NULL;
+    if (options.ira_path) {
+        ira_file = open_ira_output(options.ira_path, false, "replay");
+        options.ira_out = &ira_file;
+        if (!ira_file)
+            return EXIT_FAILURE;
+    }
+    if (ira_feed_endpoint) {
+        const struct ira_feed_config config = {.endpoint = ira_feed_endpoint,
+                                               .station = options.feed.station,
+                                               .sync_file = options.feed.sync_file,
+                                               .interval_s = ira_feed_interval};
+        options.ira_feed = ira_feed_start(&config, stderr);
+        if (!options.ira_feed) {
+            if (ira_file)
+                fclose(ira_file);
+            return EXIT_FAILURE;
+        }
+    }
     bool multiple = argc - path_index > 1;
     int status = EXIT_SUCCESS;
     for (int i = path_index; i < argc; ++i) {
@@ -3005,17 +3459,26 @@ int main(int argc, char **argv)
             input = open(path, O_RDONLY);
         if (input < 0 && !stop_requested) {
             fprintf(stderr, "replay: %s: %s\n", path, strerror(errno));
-            return EXIT_FAILURE;
+            status = EXIT_FAILURE;
+            break;
         }
         replay_input = input;
         int epoch_status = replay_records(input, &options);
         replay_input = -1;
         if (!use_stdin && input >= 0 && !stop_requested)
             close(input);
-        if (stop_requested)
-            return 128 + SIGTERM;
+        if (stop_requested) {
+            status = 128 + SIGTERM;
+            break;
+        }
         if (epoch_status != EXIT_SUCCESS)
             status = epoch_status;
     }
+    if (ira_file && fclose(ira_file) && status == EXIT_SUCCESS) {
+        fprintf(stderr, "replay: cannot write %s\n", options.ira_path);
+        status = EXIT_FAILURE;
+    }
+    write_ira_feed_summary("replay", options.ira_feed);
+    ira_feed_free(options.ira_feed);
     return status;
 }

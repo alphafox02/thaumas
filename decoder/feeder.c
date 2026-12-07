@@ -240,7 +240,7 @@ static int wait_fd(int fd, short events, int timeout_ms)
 
 /* Minimal IPv4 resolver (the static build cannot use getaddrinfo): an A query to the first
  * nameserver in /etc/resolv.conf. */
-static bool resolve_ipv4(const char *host, struct in_addr *out)
+bool feeder_resolve_ipv4(const char *host, struct in_addr *out)
 {
     if (inet_pton(AF_INET, host, out) == 1)
         return true;
@@ -314,7 +314,7 @@ static bool resolve_ipv4(const char *host, struct in_addr *out)
 static bool resolve(struct endpoint *e)
 {
     struct in_addr address;
-    if (!resolve_ipv4(e->config.host, &address))
+    if (!feeder_resolve_ipv4(e->config.host, &address))
         return false;
     e->address = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(e->config.port), .sin_addr = address};
     e->resolved = true;
@@ -533,6 +533,11 @@ static void send_udp(struct endpoint *e, const struct buffer *datagram)
 static bool clock_valid(const struct feeder *feeder, time_t now)
 {
     return now >= VALID_CLOCK_FROM && (!feeder->sync_file[0] || access(feeder->sync_file, F_OK) == 0);
+}
+
+bool feeder_clock_synced(const char *sync_file)
+{
+    return time(NULL) >= VALID_CLOCK_FROM && (!sync_file || access(sync_file, F_OK) == 0);
 }
 
 static void free_message(struct message *m)

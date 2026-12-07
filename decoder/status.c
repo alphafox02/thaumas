@@ -72,6 +72,19 @@ void status_publish(struct status *s, const struct status_counters *c)
     __atomic_store_n(&s->published.pps_state, c->pps_state, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.pps_ppb, c->pps_ppb, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.pps_offset_us, c->pps_offset_us, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira, c->ira, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_valid, c->ira_valid, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_rejected, c->ira_rejected, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_no_sync, c->ira_no_sync, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_unhinted, c->ira_unhinted, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_feed, c->ira_feed, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_sent, c->ira_sent, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_held, c->ira_held, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_confirmed, c->ira_confirmed, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_unconfirmed_dropped, c->ira_unconfirmed_dropped, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_thinned, c->ira_thinned, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_send_errors, c->ira_send_errors, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_no_time, c->ira_no_time, __ATOMIC_RELAXED);
     __atomic_store_n(&s->sequence, sequence + 2, __ATOMIC_RELEASE);
 }
 
@@ -91,6 +104,19 @@ static void read_counters(struct status *s, struct status_counters *c)
         c->pps_state = __atomic_load_n(&s->published.pps_state, __ATOMIC_RELAXED);
         c->pps_ppb = __atomic_load_n(&s->published.pps_ppb, __ATOMIC_RELAXED);
         c->pps_offset_us = __atomic_load_n(&s->published.pps_offset_us, __ATOMIC_RELAXED);
+        c->ira = __atomic_load_n(&s->published.ira, __ATOMIC_RELAXED);
+        c->ira_valid = __atomic_load_n(&s->published.ira_valid, __ATOMIC_RELAXED);
+        c->ira_rejected = __atomic_load_n(&s->published.ira_rejected, __ATOMIC_RELAXED);
+        c->ira_no_sync = __atomic_load_n(&s->published.ira_no_sync, __ATOMIC_RELAXED);
+        c->ira_unhinted = __atomic_load_n(&s->published.ira_unhinted, __ATOMIC_RELAXED);
+        c->ira_feed = __atomic_load_n(&s->published.ira_feed, __ATOMIC_RELAXED);
+        c->ira_sent = __atomic_load_n(&s->published.ira_sent, __ATOMIC_RELAXED);
+        c->ira_held = __atomic_load_n(&s->published.ira_held, __ATOMIC_RELAXED);
+        c->ira_confirmed = __atomic_load_n(&s->published.ira_confirmed, __ATOMIC_RELAXED);
+        c->ira_unconfirmed_dropped = __atomic_load_n(&s->published.ira_unconfirmed_dropped, __ATOMIC_RELAXED);
+        c->ira_thinned = __atomic_load_n(&s->published.ira_thinned, __ATOMIC_RELAXED);
+        c->ira_send_errors = __atomic_load_n(&s->published.ira_send_errors, __ATOMIC_RELAXED);
+        c->ira_no_time = __atomic_load_n(&s->published.ira_no_time, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&s->sequence, __ATOMIC_RELAXED) == before)
             return;
@@ -316,7 +342,7 @@ static void *run(void *data)
         double ok_pct = i ? 100.0 * (double)o / (double)i : 0;
         double ok_avg_pct = total_bursts ? 100.0 * (double)total_hints / (double)total_bursts : 0;
         time_t wall = time(NULL);
-        char text[1536], json[2560]; /* up to 4 feed endpoints with 79-character targets fit */
+        char text[1792], json[2816]; /* up to 4 feed endpoints with 79-character targets fit, and the ira counters */
         int n = snprintf(
             text, sizeof text,
             "%lld | i: %" PRIu64 "/s | i_avg: %.1f/s | q_max: %u | i_ok: %.0f%% | o: %" PRIu64
@@ -385,6 +411,47 @@ static void *run(void *data)
             }
         } else if (m > 0 && (size_t)m < sizeof json) {
             m += snprintf(json + m, sizeof json - (size_t)m, "]}\n");
+        }
+        /* Ring-alert diagnostics, last and only with --ira-output: totals since start. The JSON gets
+         * "ira":{...} before its closing brace. */
+        if (now.ira) {
+            if (n > 0 && (size_t)n < sizeof text) {
+                int add =
+                    snprintf(text + n, sizeof text - (size_t)n,
+                             " | ira: valid %" PRIu64 " rejected %" PRIu64 " no_sync %" PRIu64 " unhinted %" PRIu64,
+                             now.ira_valid, now.ira_rejected, now.ira_no_sync, now.ira_unhinted);
+                n = add < 0 ? -1 : n + add;
+            }
+            if (now.ira_feed && n > 0 && (size_t)n < sizeof text) {
+                int add = snprintf(text + n, sizeof text - (size_t)n,
+                                   " | ira feed: sent %" PRIu64 " held %" PRIu64 " confirmed %" PRIu64
+                                   " unconfirmed_dropped %" PRIu64 " thinned %" PRIu64 " send_errors %" PRIu64
+                                   " no_time %" PRIu64,
+                                   now.ira_sent, now.ira_held, now.ira_confirmed, now.ira_unconfirmed_dropped,
+                                   now.ira_thinned, now.ira_send_errors, now.ira_no_time);
+                n = add < 0 ? -1 : n + add;
+            }
+            if (m >= 2 && (size_t)m < sizeof json) {
+                m -= 2; /* "}\n" */
+                int add = snprintf(json + m, sizeof json - (size_t)m,
+                                   ",\"ira\":{\"valid\":%" PRIu64 ",\"rejected\":%" PRIu64 ",\"no_sync\":%" PRIu64
+                                   ",\"unhinted\":%" PRIu64,
+                                   now.ira_valid, now.ira_rejected, now.ira_no_sync, now.ira_unhinted);
+                m = add < 0 ? -1 : m + add;
+            }
+            if (now.ira_feed && m > 0 && (size_t)m < sizeof json) {
+                int add = snprintf(json + m, sizeof json - (size_t)m,
+                                   ",\"sent\":%" PRIu64 ",\"held\":%" PRIu64 ",\"confirmed\":%" PRIu64
+                                   ",\"unconfirmed_dropped\":%" PRIu64 ",\"thinned\":%" PRIu64
+                                   ",\"send_errors\":%" PRIu64 ",\"no_time\":%" PRIu64,
+                                   now.ira_sent, now.ira_held, now.ira_confirmed, now.ira_unconfirmed_dropped,
+                                   now.ira_thinned, now.ira_send_errors, now.ira_no_time);
+                m = add < 0 ? -1 : m + add;
+            }
+            if (m > 0 && (size_t)m < sizeof json) {
+                int add = snprintf(json + m, sizeof json - (size_t)m, "}}\n");
+                m = add < 0 ? -1 : m + add;
+            }
         }
         if (n > 0 && (size_t)n < sizeof text)
             n += snprintf(text + n, sizeof text - (size_t)n, "\n");
