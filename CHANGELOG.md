@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5 (2026-12-08)
+
+- Decoder: Iridium ring alerts as a local feed. With `FEED_IRA=udp:HOST:PORT` (settings page; off
+  while empty) the decoder sends one JSON datagram per ring alert: the satellite, its spot beam, and a
+  position (the satellite's own or its beam's centre on the ground), with the receive time, frequency
+  and signal level. Ring alerts never go to airframes.io, acarshub or the other feeds, and the paging
+  part of the frame is not decoded. docs/FEEDING.md describes the fields.
+- A ring alert that needed error correction is sent only after a second one from the same satellite
+  confirms it.
+- The frequency of each ring alert is measured over the whole frame, and each alert carries its
+  estimated uncertainty (`freq_sigma_hz`).
+- The bitstream and base firmware are the same as in v0.4.
+
 ## v0.4 (2026-12-06)
 
 - Decoder: the pieces of a message are usually one 90 ms slot apart but can be several slots apart,
