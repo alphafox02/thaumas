@@ -11,8 +11,9 @@ the whole band at 12.5 MS/s, and the ARM processor next to it decodes them on th
 - Iridium ring alerts (satellite, spot beam and position) as a local feed for your own map or
   analysis tools, off by default and never sent to the aggregators
   ([docs/FEEDING.md](docs/FEEDING.md#ring-alerts-local-only));
-- optional GPS PPS input: receive times accurate to about a microsecond, and a system clock steered
-  to GPS.
+- optional GPS input: the PPS signal gives receive times accurate to about a microsecond and steers
+  the system clock to GPS; the serial (NMEA) output sets the clock when there is no network time,
+  and the status page shows the fix and position.
 
 It runs from the SD card, needs no PC once configured, and draws a few watts.
 
