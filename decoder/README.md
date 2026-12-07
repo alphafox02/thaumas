@@ -174,6 +174,51 @@ reconnect's own reason, for example `(lost: <reason>; 1 failed attempt, first: c
 For a public aggregator such as airframes.io, use the host, port and station ID from its feeder
 documentation.
 
+### Ring-alert feed
+
+`--feed-ira udp:HOST:PORT` sends the headers of Iridium ring alerts (IRA) to one UDP endpoint of its
+own, for local tools such as a map page or a collector script. It is off by default, needs `--lo-hz`
+and the bounded search, and never sends to the ACARS feeds above. Ring alerts are read only from
+bursts on the ring-alert channel (`--ira-band LOW_HZ HIGH_HZ`, default 1626200000 1626350000) that
+gave no aircraft frame, and only their header: the paging section after it is never decoded.
+
+Each message is one compact JSON object per datagram, ending in a newline, with the same outer shape
+as `--feed-json` and an `ira` object where that feed has `acars`:
+
+```json
+{"iridium":{"app":{"name":"thaumas-decoder","ver":"0.1"},"station":"MYSTATION",
+ "t":{"sec":1796616707,"usec":180017},"freq":1626266325,"sig_level":-24.10,
+ "ira":{"sat":42,"beam":21,"position_type":"footprint","lat":-33.897,"lon":151.185,
+        "xyz_km":[-4632,2548,-3552],"sb":18,"corrected_bits":0,"freq_sigma_hz":1.5}}}
+```
+
+- `t`: UTC of the burst, from PPS time when it is anchored, else the system clock when the burst was
+  decoded. Nothing is sent while the clock is not valid (the same rule as the other feeds).
+- `freq`: the carrier in whole Hz, measured over the whole frame (from the unique word to the frame's
+  end, up to 444 symbols), not over the unique word alone. The paging section's symbols are never
+  decided: its fourth power removes the QPSK modulation and leaves a tone at four times the remaining
+  offset, whose peak gives the frequency. `freq_sigma_hz` is its estimated standard deviation: the
+  Cramer-Rao bound at the frame's own signal-to-noise ratio, scaled by 2.2 and with a 1.4 Hz floor,
+  both measured on recorded ring alerts against each satellite's Doppler curve.
+- `sig_level`: dB, on the same relative scale as `--feed-json`.
+- `position_type`: `satellite` (the satellite's own position) or `footprint` (the centre of the
+  beam's footprint on the ground), told apart by the radius.
+- `xyz_km`: ECEF in km, 4 times the header's raw values; `lat` and `lon` are geocentric degrees. No
+  altitude is given.
+- `corrected_bits`: bits the BCH code corrected, over the three header codewords. A header is accepted
+  with at most one corrected bit per codeword.
+
+A header that needed corrections is held until another valid header within 10 s confirms it: the
+same satellite and position type, the same beam for a footprint, and a position within 2·|Δt| + 3
+units of 4 km. It is then sent late, with its own `t`; if nothing confirms it, it is dropped. Headers
+with no corrections are sent at once. `--feed-ira-interval SECONDS` (default 0, everything) sends at
+most one message per satellite (or per satellite and beam, for footprints) per interval.
+
+Sends are non-blocking from the decode thread, with no queue and no retries: a failed send is dropped
+and counted. The exit summary prints `ira_feed_sent`, `ira_feed_held`, `ira_feed_confirmed`,
+`ira_feed_unconfirmed_dropped`, `ira_feed_thinned`, `ira_feed_send_errors` and `ira_feed_no_time`,
+and the status files show the same counters under `"ira"`.
+
 ### Running unattended
 
 `tools/iri-decoder-supervise.sh` (busybox `sh`) restarts the decoder when it exits, with backoff for

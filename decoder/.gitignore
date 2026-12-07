@@ -3,4 +3,6 @@ build/
 *.d
 /thaumas-decoder
 /test-live-ring
+/test-pps-clock
+/test-ira-feed
 __pycache__/
