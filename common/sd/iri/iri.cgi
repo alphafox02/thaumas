@@ -58,7 +58,7 @@ elif [ "$REQUEST_METHOD" = POST ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LEN
   set --
   for pair in $(echo "$BODY" | tr '&' ' '); do
     k=$(dec "${pair%%=*}"); v=$(dec "${pair#*=}")
-    case $k in GAIN|TRIM|STATION|FEED1|FEED2|FEED3|FEED4|FEED_JSON|NTP|NTP_EVERY|NET_DHCP|DECODER_AUTOSTART|WEB_LAN_CHANGES)
+    case $k in GAIN|TRIM|STATION|FEED1|FEED2|FEED3|FEED4|FEED_JSON|FEED_IRA|NTP|NTP_EVERY|NET_DHCP|DECODER_AUTOSTART|WEB_LAN_CHANGES)
       old=$($CFG get | sed -n "s/^$k=//p")
       [ "$v" != "$old" ] && set -- "$@" "$k=$v" ;;
     esac
@@ -116,6 +116,7 @@ $CFG get | while IFS='=' read -r k v; do
     STATION) h="station ID for feeds" ;;
     FEED[1-4]) h="feed endpoint: tcp:feed.airframes.io:5590 or udp:HOST:5558 (acarshub). At most 4 feeds in total, FEED_JSON included. A TCP feed connects at start and retries every 10 s while down." ;;
     FEED_JSON) h="application JSON: udp:HOST:PORT" ;;
+    FEED_IRA) h="ring alerts (satellite, beam, position) as JSON: udp:HOST:PORT, for your own map or analysis tools. Empty = off. Never sent to the ACARS feeds; not counted in the 4." ;;
     NTP) h="time server, name or IP[:port], e.g. pool.ntp.org (applied at once)" ;;
     NTP_EVERY) h="NTP resync period, s (60 or more)" ;;
     NET_DHCP) h="1 = get an address on the Ethernet port by DHCP (applied at once; see Network above). Turning it off from a page opened over Ethernet disconnects this page: use the USB address to turn it back on." ;;

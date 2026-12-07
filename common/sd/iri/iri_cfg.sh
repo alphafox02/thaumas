@@ -23,12 +23,12 @@
 # next resync.  Changes are serialised (one at a time) and iri.conf is replaced as a whole.
 SD=${IRI_SD:-/media/iri}; CONF=$SD/iri/iri.conf; R=${IRI_RING:-/tmp/iri_ring}
 [ -n "$IRI_TEST" ] && mount() { :; }   # test mode: no SD remount
-KEYS="GAIN TRIM STATION FEED1 FEED2 FEED3 FEED4 FEED_JSON NTP NTP_EVERY NET_DHCP DECODER_AUTOSTART WEB_LAN_CHANGES"
+KEYS="GAIN TRIM STATION FEED1 FEED2 FEED3 FEED4 FEED_JSON FEED_IRA NTP NTP_EVERY NET_DHCP DECODER_AUTOSTART WEB_LAN_CHANGES"
 SUP=/tmp/iri_supervisor.pid
 SHADOW=${IRI_SHADOW:-/etc/shadow}
 
 # shellcheck source=iri.conf
-load() { GAIN=60; TRIM=on; STATION=; FEED1=; FEED2=; FEED3=; FEED4=; FEED_JSON=; NTP=pool.ntp.org; NTP_EVERY=3600
+load() { GAIN=60; TRIM=on; STATION=; FEED1=; FEED2=; FEED3=; FEED4=; FEED_JSON=; FEED_IRA=; NTP=pool.ntp.org; NTP_EVERY=3600
          NET_DHCP=1; DECODER_AUTOSTART=1; WEB_LAN_CHANGES=0; DECODER_ARGS=; [ -f "$CONF" ] && . "$CONF"; }
 
 port_ok() {   # the part after the last ':' must be a port, 1-65535 (no ':' means no port given)
@@ -44,7 +44,7 @@ valid() {   # valid KEY VALUE -> 0 if acceptable (empty clears optional keys)
     TRIM)      echo "$v" | grep -qE '^(on|off|)$' ;;
     STATION)   echo "$v" | grep -qE '^[A-Za-z0-9_-]{0,32}$' ;;
     FEED[1-4]) echo "$v" | grep -qE '^((tcp|udp):[A-Za-z0-9.-]{1,64}:[0-9]{1,5})?$' && port_ok "$v" ;;
-    FEED_JSON) echo "$v" | grep -qE '^(udp:[A-Za-z0-9.-]{1,64}:[0-9]{1,5})?$' && port_ok "$v" ;;
+    FEED_JSON|FEED_IRA) echo "$v" | grep -qE '^(udp:[A-Za-z0-9.-]{1,64}:[0-9]{1,5})?$' && port_ok "$v" ;;
     NTP)       echo "$v" | grep -qE '^([A-Za-z0-9.-]{1,64}(:[0-9]{1,5})?)?$' && port_ok "$v" ;;
     NTP_EVERY) echo "$v" | grep -qE '^[0-9]{2,6}$' && [ "$v" -ge 60 ] ;;   # public servers ask for no more
     NET_DHCP)  echo "$v" | grep -qE '^(1|0|)$' ;;
@@ -79,6 +79,7 @@ decoder_args() {
   [ -n "$STATION" ] && A="$A --station $STATION"
   for f in "$FEED1" "$FEED2" "$FEED3" "$FEED4"; do [ -n "$f" ] && A="$A --feed $f"; done
   [ -n "$FEED_JSON" ] && A="$A --feed-json $FEED_JSON"
+  [ -n "$FEED_IRA" ] && A="$A --feed-ira $FEED_IRA"   # ring alerts, local only; not one of the 4 feeds
   echo "$A"
 }
 
