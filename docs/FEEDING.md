@@ -53,9 +53,12 @@ shows them as they arrive. The datagram holds the same `iridium` object as `FEED
 - `corrected_bits`: header bits the error correction fixed;
 - `freq_sigma_hz`: the estimated uncertainty of `freq`.
 
-`t` is the time the ring alert was received. A ring alert that needed error correction is sent only
-once a second ring alert from the same satellite confirms its position, and is dropped otherwise. The
-paging part of the frame is not decoded. Like the other feeds, nothing is sent until the clock is set.
+`t` is the receive time. With a GPS PPS input it is the time the ring alert arrived, to about a
+microsecond. Without one it is the board's clock when the decoder handled the ring alert, usually a
+few hundredths of a second after it arrived and at most a few tenths. A ring alert that needed error
+correction is sent only once a second ring alert from the same satellite confirms its position, and
+is dropped otherwise. The paging part of the frame is not decoded. Like the other feeds, nothing is
+sent until the clock is set.
 
 ## Checking a feed
 
