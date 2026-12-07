@@ -62,7 +62,9 @@ SSH password.
 
 To feed airframes.io or another aggregator, set `STATION` and `FEED1` in **Settings**, enter the root
 password and press **Save and apply**: [FEEDING.md](FEEDING.md) has the values. This is also the time
-to change anything else in **Settings**, such as `GAIN` or your own `NTP` server.
+to change anything else in **Settings**, such as `GAIN` or your own `NTP` server. To send Iridium ring
+alerts to a program on your own computer, set `FEED_IRA` as well
+([FEEDING.md](FEEDING.md#ring-alerts-local-only)); it is off while empty.
 
 ## 7. Connect to your network
 

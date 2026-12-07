@@ -7,7 +7,10 @@ the whole band at 12.5 MS/s, and the ARM processor next to it decodes them on th
 - Iridium IDA frames and SBD messages, including two-segment SBD;
 - ACARS over Iridium, with multi-block messages joined, and application decoding through
   [libacars](https://github.com/szpajder/libacars) (ADS-C, CPDLC, MIAM and the rest);
-- feeds to aggregators such as airframes.io or acarshub, a status page and status files.
+- feeds to aggregators such as airframes.io or acarshub, a status page and status files;
+- Iridium ring alerts (satellite, spot beam and position) as a local feed for your own map or
+  analysis tools, off by default and never sent to the aggregators
+  ([docs/FEEDING.md](docs/FEEDING.md#ring-alerts-local-only));
 - optional GPS PPS input: receive times accurate to about a microsecond, and a system clock steered
   to GPS.
 
