@@ -7,8 +7,12 @@
   position (the satellite's own or its beam's centre on the ground), with the receive time, frequency
   and signal level. Ring alerts never go to airframes.io, acarshub or the other feeds, and the paging
   part of the frame is not decoded. docs/FEEDING.md describes the fields.
-- A ring alert that needed error correction is sent only after a second one from the same satellite
-  confirms it.
+- A ring alert that needed error correction is sent only if the nearest other ring alert from the
+  same satellite agrees with it.
+- Error correction repairs up to two bits in each header codeword, the full strength of the code, so
+  more weak ring alerts are decoded; the rule above guards them.
+- Without GPS, `t` is the board's clock as of the ring alert's arrival, not the moment the decoder
+  handled it. `time_quality` says how `t` was measured.
 - The frequency of each ring alert is measured over the whole frame, and each alert carries its
   estimated uncertainty (`freq_sigma_hz`).
 - The bitstream and base firmware are the same as in v0.4.

@@ -52,12 +52,20 @@ shows them as they arrive. The datagram holds the same `iridium` object as `FEED
 - `sb`: the broadcast sub-band;
 - `corrected_bits`: header bits the error correction fixed;
 - `freq_sigma_hz`: the estimated uncertainty of `freq`.
+- `time_quality`: how `t` was measured (see below).
 
-`t` is the receive time. With a GPS PPS input it is the time the ring alert arrived, to about a
-microsecond. Without one it is the board's clock when the decoder handled the ring alert, usually a
-few hundredths of a second after it arrived and at most a few tenths. A ring alert that needed error
-correction is sent only once a second ring alert from the same satellite confirms its position, and
-is dropped otherwise. The paging part of the frame is not decoded. Like the other feeds, nothing is
+`t` is the time the ring alert arrived. `time_quality` says how it was measured:
+
+- `pps_locked` (within 2 s of a GPS PPS pulse) or `holdover` (up to 10 s after the last pulse): timed
+  from the GPS pulses;
+- `system_clock`: the board's clock as of the ring alert's arrival, as accurate as that clock;
+- `decode_time`, rarely: the arrival time could not be read, so `t` is when the decoder handled the
+  ring alert, usually a fraction of a second later, more if the decoder was behind.
+
+A ring alert that needed error correction is sent only if the nearest other ring alert within 10 s
+from the same satellite (and, for a footprint, the same beam) agrees with its position; otherwise it
+is dropped. A ring alert that needed more correction never overrules one that needed less, so a
+corrected ring alert can arrive up to about 10 seconds after later ones. The paging part of the frame is not decoded. Like the other feeds, nothing is
 sent until the clock is set.
 
 ## Checking a feed
