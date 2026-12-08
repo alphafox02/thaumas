@@ -23,16 +23,32 @@ static double seconds_between(uint64_t a, uint64_t b)
     return a >= b ? (double)(a - b) / TICKS_PER_SECOND : -((double)(b - a) / TICKS_PER_SECOND);
 }
 
-static bool corroborates(const struct ira_feed_decode *a, const struct ira_feed_decode *b)
+static bool same_group(const struct ira_feed_decode *a, const struct ira_feed_decode *b)
 {
-    if (a->epoch != b->epoch || a->sat != b->sat || a->satellite != b->satellite ||
-        (!a->satellite && a->beam != b->beam))
-        return false;
+    return a->epoch == b->epoch && a->sat == b->sat && a->satellite == b->satellite &&
+           (a->satellite || a->beam == b->beam);
+}
+
+/* B as a candidate for the held decode H: within IRA_FEED_CONFIRM_SECONDS in its group, it becomes
+ * H's nearest if it is nearer in time, or as near and corroborating. A decode that needed more
+ * corrections than H cannot contradict it (a worse read does not overrule a better one): if it
+ * disagrees, it is no candidate. */
+static void consider(struct ira_held *h, const struct ira_feed_decode *b)
+{
+    const struct ira_feed_decode *a = &h->decode;
+    if (!same_group(a, b))
+        return;
     double dt = fabs(seconds_between(a->sync_index, b->sync_index));
     if (dt > IRA_FEED_CONFIRM_SECONDS)
-        return false;
+        return;
     double dx = a->x - b->x, dy = a->y - b->y, dz = a->z - b->z;
-    return sqrt(dx * dx + dy * dy + dz * dz) <= 2 * dt + 3;
+    bool corroborates = sqrt(dx * dx + dy * dy + dz * dz) <= 2 * dt + 3;
+    if (!corroborates && b->corrected > a->corrected)
+        return;
+    if (h->nearest_s < 0 || dt < h->nearest_s || (dt == h->nearest_s && corroborates)) {
+        h->nearest_s = dt;
+        h->nearest_corroborates = corroborates;
+    }
 }
 
 static void reset_thinning(struct ira_gate *gate)
@@ -67,70 +83,67 @@ static void emit(struct ira_gate *gate, const struct ira_feed_decode *decode)
     gate->emit(gate->context, decode);
 }
 
-static void remove_held(struct ira_gate *gate, unsigned index)
+/* Settle held decode INDEX on its nearest candidate so far: sent if it corroborates, else dropped. */
+static void settle(struct ira_gate *gate, unsigned index)
 {
+    struct ira_held h = gate->held[index];
     --gate->held_count;
     memmove(&gate->held[index], &gate->held[index + 1], (gate->held_count - index) * sizeof gate->held[0]);
+    if (h.nearest_s < 0) {
+        ++gate->counts.unconfirmed_dropped;
+    } else if (!h.nearest_corroborates) {
+        ++gate->counts.contradicted;
+    } else {
+        ++gate->counts.confirmed;
+        emit(gate, &h.decode);
+    }
 }
 
-static void drop_all_held(struct ira_gate *gate)
+static void settle_all(struct ira_gate *gate)
 {
-    gate->counts.unconfirmed_dropped += gate->held_count;
-    gate->held_count = 0;
+    while (gate->held_count)
+        settle(gate, 0);
 }
 
 void ira_gate_advance(struct ira_gate *gate, uint64_t sync_index, uint32_t epoch)
 {
     if (gate->has_epoch && epoch != gate->epoch) { /* the sample index restarted: nothing compares */
-        drop_all_held(gate);
+        settle_all(gate);
         gate->recent_count = 0;
         gate->recent_next = 0;
         reset_thinning(gate);
     }
     gate->has_epoch = true;
     gate->epoch = epoch;
+    /* Settled once time is past the nearest candidate (no later decode can be nearer), or past the
+     * window without one. */
     for (unsigned i = 0; i < gate->held_count;) {
-        if (seconds_between(sync_index, gate->held[i].sync_index) > IRA_FEED_CONFIRM_SECONDS) {
-            ++gate->counts.unconfirmed_dropped;
-            remove_held(gate, i);
-        } else {
+        double elapsed = seconds_between(sync_index, gate->held[i].decode.sync_index);
+        double limit = gate->held[i].nearest_s >= 0 ? gate->held[i].nearest_s : IRA_FEED_CONFIRM_SECONDS;
+        if (elapsed > limit)
+            settle(gate, i);
+        else
             ++i;
-        }
     }
 }
 
 void ira_gate_decode(struct ira_gate *gate, const struct ira_feed_decode *decode)
 {
+    if (decode->time_quality == IRA_TIME_DECODE)
+        ++gate->counts.decode_time;
     ira_gate_advance(gate, decode->sync_index, decode->epoch);
-    /* Held decodes this one corroborates go first, late, with their own times. */
-    bool confirmed = false;
-    for (unsigned i = 0; i < gate->held_count;) {
-        if (corroborates(&gate->held[i], decode)) {
-            struct ira_feed_decode late = gate->held[i];
-            remove_held(gate, i);
-            ++gate->counts.confirmed;
-            confirmed = true;
-            emit(gate, &late);
-        } else {
-            ++i;
-        }
-    }
+    for (unsigned i = 0; i < gate->held_count; ++i)
+        consider(&gate->held[i], decode);
     if (!decode->corrected) {
         emit(gate, decode);
     } else {
         ++gate->counts.held;
-        for (unsigned i = 0; !confirmed && i < gate->recent_count; ++i)
-            confirmed = corroborates(&gate->recent[i], decode);
-        if (confirmed) {
-            ++gate->counts.confirmed;
-            emit(gate, decode);
-        } else {
-            if (gate->held_count == IRA_FEED_HOLD) { /* full: the oldest is dropped */
-                ++gate->counts.unconfirmed_dropped;
-                remove_held(gate, 0);
-            }
-            gate->held[gate->held_count++] = *decode;
-        }
+        struct ira_held h = {.decode = *decode, .nearest_s = -1};
+        for (unsigned i = 0; i < gate->recent_count; ++i)
+            consider(&h, &gate->recent[i]);
+        if (gate->held_count == IRA_FEED_HOLD) /* full: the oldest is settled on what is known */
+            settle(gate, 0);
+        gate->held[gate->held_count++] = h;
     }
     gate->recent[gate->recent_next] = *decode;
     gate->recent_next = (gate->recent_next + 1) % IRA_FEED_RECENT;
@@ -140,7 +153,7 @@ void ira_gate_decode(struct ira_gate *gate, const struct ira_feed_decode *decode
 
 void ira_gate_finish(struct ira_gate *gate)
 {
-    drop_all_held(gate);
+    settle_all(gate);
     gate->recent_count = 0;
     gate->recent_next = 0;
     gate->has_epoch = false;
@@ -209,16 +222,18 @@ bool ira_feed_format(const struct ira_feed_decode *d, const char *station, char 
         --sec;
         usec += 1000000;
     }
+    static const char *const quality[] = {"decode_time", "system_clock", "pps_locked", "holdover"};
+    unsigned q = (unsigned)d->time_quality < 4 ? (unsigned)d->time_quality : 0;
     double radial = sqrt((double)d->x * d->x + (double)d->y * d->y);
     double lat = atan2(d->z, radial) * 180 / M_PI, lon = atan2(d->y, d->x) * 180 / M_PI;
     if (!append(size, &n,
                 snprintf(out + n, size - n,
                          ",\"t\":{\"sec\":%lld,\"usec\":%lld},\"freq\":%lld,\"sig_level\":%.2f,\"ira\":{\"sat\":%u,"
                          "\"beam\":%u,\"position_type\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,\"xyz_km\":[%d,%d,%d],"
-                         "\"sb\":%u,\"corrected_bits\":%u",
+                         "\"sb\":%u,\"corrected_bits\":%u,\"time_quality\":\"%s\"",
                          (long long)sec, (long long)usec, llround(d->freq_hz), d->level_db, d->sat, d->beam,
                          d->satellite ? "satellite" : "footprint", lat, lon, 4 * d->x, 4 * d->y, 4 * d->z, d->sb,
-                         d->corrected)))
+                         d->corrected, quality[q])))
         return false;
     if (d->freq_sigma_hz > 0 &&
         !append(size, &n, snprintf(out + n, size - n, ",\"freq_sigma_hz\":%.1f", d->freq_sigma_hz)))

@@ -9,6 +9,7 @@
 #include "fpga_ring.h"
 #include "ladder_history.h"
 #include "live_device.h"
+#include "live_ring.h"
 #include "offline_decode.h"
 #include "pps_clock.h"
 #include "stage_timing.h"
@@ -312,8 +313,9 @@ static void write_ira_feed_summary(const char *command, const struct ira_feed *f
     fprintf(stderr,
             "%s: ira_feed_sent=%" PRIu64 " ira_feed_held=%" PRIu64 " ira_feed_confirmed=%" PRIu64
             " ira_feed_unconfirmed_dropped=%" PRIu64 " ira_feed_thinned=%" PRIu64 " ira_feed_send_errors=%" PRIu64
-            " ira_feed_no_time=%" PRIu64 "\n",
-            command, c.sent, c.held, c.confirmed, c.unconfirmed_dropped, c.thinned, c.send_errors, c.no_time);
+            " ira_feed_no_time=%" PRIu64 " ira_feed_decode_time=%" PRIu64 " ira_feed_contradicted=%" PRIu64 "\n",
+            command, c.sent, c.held, c.confirmed, c.unconfirmed_dropped, c.thinned, c.send_errors, c.no_time,
+            c.decode_time, c.contradicted);
 }
 
 /* Queue depth in time: blocks of 128 records at 30 MB/s of 160-byte IQ records. */
@@ -1035,8 +1037,34 @@ static void ira_write_line(struct replay_state *replay, const struct ira_candida
     }
 }
 
+/* Without PPS time: the system clock as of sample INDEX in EPOCH, from a (sample index, system clock)
+ * pair read now, less the samples since INDEX at the nominal rate. The decode's own delay drops out;
+ * what is left is the sample rate's offset from nominal times that delay (under a millisecond at the
+ * usual sub-second delay; at most IRA_SAMPLE_CLOCK_MAX_AGE is accepted). Live: the device's pair, taken only within EPOCH (a soft reset restarts the
+ * sample index) and only after INDEX; a clock step moves the time with the clock, as it would any
+ * reading. Replay: the --pps-anchor pair, at any distance. False without a pair. */
+#define IRA_SAMPLE_CLOCK_MAX_AGE (30 * 12500000ULL) /* ticks: 30 s */
+
+static bool ira_sample_clock_time(struct replay_state *replay, uint64_t index, uint32_t epoch, int64_t *utc_ns)
+{
+    struct pps_anchor now;
+    if (replay->pps_fixed) {
+        now = replay->pps_anchor;
+    } else {
+        void *device = __atomic_load_n(&replay->pps_device, __ATOMIC_ACQUIRE);
+        if (!device || live_device_read_register(device, THAUMAS_EPOCH) != epoch ||
+            !live_device_sample_clock(device, &now.sample_index, &now.wall_ns) ||
+            live_device_read_register(device, THAUMAS_EPOCH) != epoch || now.sample_index < index ||
+            now.sample_index - index > IRA_SAMPLE_CLOCK_MAX_AGE)
+            return false;
+    }
+    double ticks = now.sample_index >= index ? (double)(now.sample_index - index) : -(double)(index - now.sample_index);
+    *utc_ns = now.wall_ns - llround(ticks / PPS_NOMINAL_RATE * 1e9);
+    return true;
+}
+
 /* A valid header to the local feed (ira_feed.h), with the burst's time: the PPS time of the sync,
- * else the system clock now. */
+ * else the system clock as of the sync sample, else the system clock now. */
 static void ira_feed_header(struct replay_state *replay, const struct ira_candidate *read, uint64_t sync_index,
                             double carrier_hz)
 {
@@ -1058,10 +1086,23 @@ static void ira_feed_header(struct replay_state *replay, const struct ira_candid
         .sync_index = sync_index,
         .epoch = replay->capture_epoch,
     };
-    if (pps_clock_time(&replay->pps, sync_index, replay->capture_epoch, &decode.utc_ns) == PPS_UNANCHORED) {
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        decode.utc_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+    switch (pps_clock_time(&replay->pps, sync_index, replay->capture_epoch, &decode.utc_ns)) {
+    case PPS_LOCKED:
+        decode.time_quality = IRA_TIME_PPS_LOCKED;
+        break;
+    case PPS_HOLDOVER:
+        decode.time_quality = IRA_TIME_HOLDOVER;
+        break;
+    case PPS_UNANCHORED:
+        if (ira_sample_clock_time(replay, sync_index, replay->capture_epoch, &decode.utc_ns)) {
+            decode.time_quality = IRA_TIME_SYSTEM_CLOCK;
+        } else {
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            decode.utc_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+            decode.time_quality = IRA_TIME_DECODE;
+        }
+        break;
     }
     ira_feed_decode(replay->ira_feed, &decode);
 }
@@ -1796,6 +1837,8 @@ static void publish_status(struct replay_state *replay)
         counters.ira_thinned = feed.thinned;
         counters.ira_send_errors = feed.send_errors;
         counters.ira_no_time = feed.no_time;
+        counters.ira_decode_time = feed.decode_time;
+        counters.ira_contradicted = feed.contradicted;
     }
     status_publish(replay->status, &counters);
 }
@@ -3076,8 +3119,9 @@ static void usage(FILE *stream)
           stream);
     fputs("--feed-ira udp:HOST:PORT (one endpoint; same needs and band as --ira-output) sends each valid IRA\n"
           "header as one JSON datagram, {\"iridium\":{...,\"ira\":{...}}}, to that endpoint only, never to the\n"
-          "ACARS feeds: at once with no corrected bits, else only once another decode within 10 s confirms it\n"
-          "(the same satellite, position type and footprint beam, the position within 2|dt|+3 units of 4 km).\n"
+          "ACARS feeds: at once with no corrected bits, else only if the nearest decode in time (within 10 s; the\n"
+          "same satellite, position type and footprint beam) confirms it: its position within 2|dt|+3 units of\n"
+          "4 km. A decode with more corrected bits than the held one confirms it but never contradicts it.\n"
           "--feed-ira-interval SECONDS sends at most one per satellite (or satellite and beam) per interval.\n"
           "--verbose-continuity prints every IQ discontinuity and incomplete burst.\n"
           "--stage-timing reports sampled input, parser and record CPU and measured search and event CPU.\n"

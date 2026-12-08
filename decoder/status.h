@@ -31,7 +31,8 @@ struct status_counters {
      * feed's counters (struct ira_feed_counts). */
     bool ira, ira_feed;
     uint64_t ira_valid, ira_rejected, ira_no_sync, ira_unhinted;
-    uint64_t ira_sent, ira_held, ira_confirmed, ira_unconfirmed_dropped, ira_thinned, ira_send_errors, ira_no_time;
+    uint64_t ira_sent, ira_held, ira_confirmed, ira_unconfirmed_dropped, ira_thinned, ira_send_errors, ira_no_time,
+        ira_decode_time, ira_contradicted;
 };
 #define STATUS_NO_OFFSET INT64_MIN
 

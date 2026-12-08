@@ -189,11 +189,16 @@ as `--feed-json` and an `ira` object where that feed has `acars`:
 {"iridium":{"app":{"name":"thaumas-decoder","ver":"0.1"},"station":"MYSTATION",
  "t":{"sec":1796616707,"usec":180017},"freq":1626266325,"sig_level":-24.10,
  "ira":{"sat":42,"beam":21,"position_type":"footprint","lat":-33.897,"lon":151.185,
-        "xyz_km":[-4632,2548,-3552],"sb":18,"corrected_bits":0,"freq_sigma_hz":1.5}}}
+        "xyz_km":[-4632,2548,-3552],"sb":18,"corrected_bits":0,"time_quality":"pps_locked",
+        "freq_sigma_hz":1.5}}}
 ```
 
-- `t`: UTC of the burst, from PPS time when it is anchored, else the system clock when the burst was
-  decoded. Nothing is sent while the clock is not valid (the same rule as the other feeds).
+- `t`: UTC of the burst. `time_quality` says how it was found: `pps_locked` or `holdover`, PPS time
+  as for ACARS events; `system_clock`, without PPS, the system clock as of the burst's own sample (a
+  sample index and the system clock read together at decode, less the samples since the burst, so
+  the decode's own delay drops out); `decode_time`, the system clock when the burst was decoded, if
+  no such reading is available. Nothing is sent while the clock is not valid (the same rule as the
+  other feeds).
 - `freq`: the carrier in whole Hz, measured over the whole frame (from the unique word to the frame's
   end, up to 444 symbols), not over the unique word alone. The paging section's symbols are never
   decided: its fourth power removes the QPSK modulation and leaves a tone at four times the remaining
@@ -206,18 +211,24 @@ as `--feed-json` and an `ira` object where that feed has `acars`:
 - `xyz_km`: ECEF in km, 4 times the header's raw values; `lat` and `lon` are geocentric degrees. No
   altitude is given.
 - `corrected_bits`: bits the BCH code corrected, over the three header codewords. A header is accepted
-  with at most one corrected bit per codeword.
+  with up to two corrected bits per codeword (the code's limit; a parity bit per codeword rejects a
+  third error).
 
-A header that needed corrections is held until another valid header within 10 s confirms it: the
-same satellite and position type, the same beam for a footprint, and a position within 2·|Δt| + 3
-units of 4 km. It is then sent late, with its own `t`; if nothing confirms it, it is dropped. Headers
-with no corrections are sent at once. `--feed-ira-interval SECONDS` (default 0, everything) sends at
+A header that needed corrections is held, and the valid header nearest to it in time decides: one
+within 10 s with the same satellite and position type, and the same beam for a footprint. If that
+header's position is within 2·|Δt| + 3 units of 4 km, the held one is sent late, with its own `t`;
+if it is farther, or there is none, the held one is dropped. A header that needed more corrected bits
+than the held one can confirm it but never contradicts it: if it disagrees, it is passed over. (Equally
+near headers that disagree: the confirming one wins.) A wrong position can fall within the tolerance of a distant header but not
+of a near one, so the nearest one decides. Headers with no corrections are sent at once. `--feed-ira-interval SECONDS` (default 0, everything) sends at
 most one message per satellite (or per satellite and beam, for footprints) per interval.
 
 Sends are non-blocking from the decode thread, with no queue and no retries: a failed send is dropped
 and counted. The exit summary prints `ira_feed_sent`, `ira_feed_held`, `ira_feed_confirmed`,
-`ira_feed_unconfirmed_dropped`, `ira_feed_thinned`, `ira_feed_send_errors` and `ira_feed_no_time`,
-and the status files show the same counters under `"ira"`.
+`ira_feed_unconfirmed_dropped`, `ira_feed_thinned`, `ira_feed_send_errors`, `ira_feed_no_time`,
+`ira_feed_decode_time` (valid headers timed at decode, `time_quality` `decode_time`) and
+`ira_feed_contradicted` (held headers dropped because the nearest header disagreed), and the status
+files show the same counters under `"ira"`.
 
 ### Running unattended
 

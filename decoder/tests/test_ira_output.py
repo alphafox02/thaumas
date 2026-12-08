@@ -164,8 +164,10 @@ class IraOutputTests(unittest.TestCase):
         self.assertEqual((parity_bit["kind"], parity_bit["corrected_bits"]), ("ira", [0, 0, 1]))
         spread = self.decode_header(flip(HEADER, [(0, 3), (2, 20)]))
         self.assertEqual((spread["kind"], spread["corrected_bits"], spread["sat"]), ("ira", [1, 0, 1], SAT))
-        two = self.decode_header(flip(HEADER, [(0, 3), (0, 17)]))
-        self.assertEqual((two["kind"], two["reason"]), ("ira_reject", "corrections"))
+        two = self.decode_header(flip(HEADER, [(0, 3), (0, 17)]))  # two in one codeword: the code's limit
+        self.assertEqual((two["kind"], two["corrected_bits"], two["sat"]), ("ira", [2, 0, 0], SAT))
+        six = self.decode_header(flip(HEADER, [(0, 3), (0, 17), (1, 2), (1, 30), (2, 6), (2, 11)]))
+        self.assertEqual((six["kind"], six["corrected_bits"], six["beam"]), ("ira", [2, 2, 2], BEAM))
         three = self.decode_header(flip(HEADER, [(0, 3), (0, 9), (0, 17)]))
         self.assertEqual(three["kind"], "ira_reject")
         self.assertIn(three["reason"], ("bch", "parity"))

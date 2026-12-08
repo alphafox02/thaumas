@@ -779,7 +779,7 @@ bool recover_ida_hints(const struct fpga_iq_sample *samples, size_t count, const
  * check bits (generator 0x4b7 in this bit order, up to 2 errors corrected) and an even-parity bit,
  * which turns a third error into a rejection. Data: sat 7, beam 6, x, y, z 12 each (two's
  * complement, 4 km), rai 7, unk 2, sb 5. */
-enum { IRA_CODEWORDS = 3, IRA_WORD_BITS = 31, IRA_CHECK_BITS = 10, IRA_BCH_GENERATOR = 0x4b7, IRA_MAX_CORRECTED = 1 };
+enum { IRA_CODEWORDS = 3, IRA_WORD_BITS = 31, IRA_CHECK_BITS = 10, IRA_BCH_GENERATOR = 0x4b7, IRA_MAX_CORRECTED = 2 };
 
 static unsigned ira_syndrome(uint32_t word)
 {
@@ -1193,8 +1193,9 @@ bool recover_ira(const struct fpga_iq_sample *samples, size_t count, const size_
             }
         }
     }
-    /* At most one corrected bit per codeword: with the parity bit a codeword then needs five errors
-     * to be accepted wrongly. */
+    /* At most two corrected bits per codeword (the BCH code's limit; the parity bit rejects a third).
+     * With the parity bit a codeword then needs four errors to be accepted wrongly. Two-bit decodes
+     * count as corrected, so the feed sends them only once another decode corroborates them. */
     if (found && !result->reject) {
         for (unsigned c = 0; c < IRA_CODEWORDS; ++c)
             if (result->header.corrected[c] > IRA_MAX_CORRECTED)

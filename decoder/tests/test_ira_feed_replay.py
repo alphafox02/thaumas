@@ -64,13 +64,13 @@ class IraFeedReplay(unittest.TestCase):
         self.listeners.append(listener)
         return listener
 
-    def ring(self):
-        """PPS edges every second from 0 to 12 s, ring alerts and one ACARS message:
+    def ring(self, pps=True):
+        """PPS edges every second from 0 to 12 s (unless PPS is false), ring alerts and one ACARS message:
         A clean (sat 42 beam 21) at 1 s; B the same, one bit corrected, at 3 s (A confirms it);
         C sat 21, one bit corrected, at 4 s, seen nowhere else; D sat 30 beam 5, corrected, at 6 s,
-        confirmed late by E, clean and 5 units away, at 8 s."""
+        confirmed by E, clean and 5 units away, at 8 s (sent after E, once no nearer decode can come)."""
         ring = Ring(epoch=6)
-        for k in range(13):
+        for k in range(13 if pps else 0):
             ring.pps(k * SECOND, 500 + k)
         field = offset_field_for(CARRIER)
         a = header()
@@ -96,8 +96,8 @@ class IraFeedReplay(unittest.TestCase):
         self.assertTrue(all(d.endswith(b"}\n") and d.count(b"\n") == 1 for d in datagrams))  # compact, one line
         messages = [json.loads(d) for d in datagrams]
         found = [(m["iridium"]["ira"]["sat"], m["iridium"]["ira"]["corrected_bits"]) for m in messages]
-        self.assertEqual(found, [(42, 0), (42, 1), (30, 1), (30, 0)])  # D late, before E; never C
-        a, b, d, e = (m["iridium"] for m in messages)
+        self.assertEqual(found, [(42, 0), (42, 1), (30, 0), (30, 1)])  # D late, after E; never C
+        a, b, e, d = (m["iridium"] for m in messages)
         self.assertEqual(set(a), {"app", "station", "t", "freq", "sig_level", "ira"})
         self.assertEqual(a["app"], {"name": "thaumas-decoder", "ver": "0.1"})
         self.assertEqual(a["station"], "TEST1")
@@ -113,6 +113,7 @@ class IraFeedReplay(unittest.TestCase):
                 "xyz_km": [-4632, 2548, -3552],
                 "sb": 18,
                 "corrected_bits": 0,
+                "time_quality": "pps_locked",
             },
         )
         self.assertAlmostEqual(a["freq"], CARRIER, delta=150)
@@ -132,8 +133,10 @@ class IraFeedReplay(unittest.TestCase):
                 count["ira_feed_thinned"],
                 count["ira_feed_send_errors"],
                 count["ira_feed_no_time"],
+                count["ira_feed_decode_time"],
+                count["ira_feed_contradicted"],
             ),
-            (4, 3, 2, 1, 0, 0, 0),
+            (4, 3, 2, 1, 0, 0, 0, 0, 0),
         )
         self.assertEqual(count["ira_valid"], 5)
 
@@ -169,16 +172,36 @@ class IraFeedReplay(unittest.TestCase):
         count = counters(result)
         self.assertEqual((count["ira_feed_sent"], count["ira_feed_no_time"]), (0, 4))
 
-    def test_system_clock_without_pps(self):
+    def test_decode_time_without_pps_or_sample_clock(self):
         listener = self.listener()
         before = time.time()
-        self.replay(self.ring(), "--feed-ira", listener.target, anchor=False)
+        result = self.replay(self.ring(), "--feed-ira", listener.target, anchor=False)
         after = time.time()
         messages = [json.loads(d)["iridium"] for d in listener.take()]
         self.assertEqual(len(messages), 4)
         for message in messages:  # the system clock when each was decoded
             t = message["t"]["sec"] + message["t"]["usec"] / 1e6
             self.assertTrue(before - 1 <= t <= after + 1)
+            self.assertEqual(message["ira"]["time_quality"], "decode_time")
+        self.assertEqual(counters(result)["ira_feed_decode_time"], 5)  # every valid decode, sent or not
+
+    def test_system_clock_at_the_burst_without_pps(self):
+        """No PPS records: the (sample index, system clock) pair (live: read from the device at decode;
+        replay: --pps-anchor) less the samples since the burst. Each burst's own time, not the decode's,
+        and the same as PPS gives when the clock agrees with it."""
+        listener = self.listener()
+        result = self.replay(self.ring(pps=False), "--feed-ira", listener.target)
+        messages = [json.loads(d)["iridium"] for d in listener.take()]
+        self.assertEqual([m["ira"]["corrected_bits"] for m in messages], [0, 1, 0, 1])
+        for message, tick in zip(messages, (self.a, self.b, self.e, self.d), strict=True):
+            t = message["t"]["sec"] + message["t"]["usec"] / 1e6
+            self.assertAlmostEqual(t, UTC0 + tick / SECOND, delta=1e-5)  # within a sample (4 us)
+            self.assertEqual(message["ira"]["time_quality"], "system_clock")
+        self.assertEqual(counters(result)["ira_feed_decode_time"], 0)
+        pps = self.listener()
+        self.replay(self.ring(), "--feed-ira", pps.target)
+        locked = [json.loads(d)["iridium"] for d in pps.take()]
+        self.assertEqual([m["t"] for m in locked], [m["t"] for m in messages])
 
     def test_no_listener_changes_nothing(self):
         ring = self.ring()
@@ -231,10 +254,13 @@ class IraFeedReplay(unittest.TestCase):
                 "thinned": 0,
                 "send_errors": 0,
                 "no_time": 0,
+                "decode_time": 0,
+                "contradicted": 0,
             },
         )
         self.assertIn(
-            "| ira feed: sent 4 held 3 confirmed 2 unconfirmed_dropped 1 thinned 0 send_errors 0 no_time 0",
+            "| ira feed: sent 4 held 3 confirmed 2 unconfirmed_dropped 1 thinned 0 send_errors 0 no_time 0"
+            " decode_time 0 contradicted 0",
             (self.path / "iri_status.txt").read_text(),
         )
 

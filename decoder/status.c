@@ -85,6 +85,8 @@ void status_publish(struct status *s, const struct status_counters *c)
     __atomic_store_n(&s->published.ira_thinned, c->ira_thinned, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.ira_send_errors, c->ira_send_errors, __ATOMIC_RELAXED);
     __atomic_store_n(&s->published.ira_no_time, c->ira_no_time, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_decode_time, c->ira_decode_time, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->published.ira_contradicted, c->ira_contradicted, __ATOMIC_RELAXED);
     __atomic_store_n(&s->sequence, sequence + 2, __ATOMIC_RELEASE);
 }
 
@@ -117,6 +119,8 @@ static void read_counters(struct status *s, struct status_counters *c)
         c->ira_thinned = __atomic_load_n(&s->published.ira_thinned, __ATOMIC_RELAXED);
         c->ira_send_errors = __atomic_load_n(&s->published.ira_send_errors, __ATOMIC_RELAXED);
         c->ira_no_time = __atomic_load_n(&s->published.ira_no_time, __ATOMIC_RELAXED);
+        c->ira_decode_time = __atomic_load_n(&s->published.ira_decode_time, __ATOMIC_RELAXED);
+        c->ira_contradicted = __atomic_load_n(&s->published.ira_contradicted, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&s->sequence, __ATOMIC_RELAXED) == before)
             return;
@@ -426,9 +430,10 @@ static void *run(void *data)
                 int add = snprintf(text + n, sizeof text - (size_t)n,
                                    " | ira feed: sent %" PRIu64 " held %" PRIu64 " confirmed %" PRIu64
                                    " unconfirmed_dropped %" PRIu64 " thinned %" PRIu64 " send_errors %" PRIu64
-                                   " no_time %" PRIu64,
+                                   " no_time %" PRIu64 " decode_time %" PRIu64 " contradicted %" PRIu64,
                                    now.ira_sent, now.ira_held, now.ira_confirmed, now.ira_unconfirmed_dropped,
-                                   now.ira_thinned, now.ira_send_errors, now.ira_no_time);
+                                   now.ira_thinned, now.ira_send_errors, now.ira_no_time, now.ira_decode_time,
+                                   now.ira_contradicted);
                 n = add < 0 ? -1 : n + add;
             }
             if (m >= 2 && (size_t)m < sizeof json) {
@@ -440,12 +445,13 @@ static void *run(void *data)
                 m = add < 0 ? -1 : m + add;
             }
             if (now.ira_feed && m > 0 && (size_t)m < sizeof json) {
-                int add = snprintf(json + m, sizeof json - (size_t)m,
-                                   ",\"sent\":%" PRIu64 ",\"held\":%" PRIu64 ",\"confirmed\":%" PRIu64
-                                   ",\"unconfirmed_dropped\":%" PRIu64 ",\"thinned\":%" PRIu64
-                                   ",\"send_errors\":%" PRIu64 ",\"no_time\":%" PRIu64,
-                                   now.ira_sent, now.ira_held, now.ira_confirmed, now.ira_unconfirmed_dropped,
-                                   now.ira_thinned, now.ira_send_errors, now.ira_no_time);
+                int add = snprintf(
+                    json + m, sizeof json - (size_t)m,
+                    ",\"sent\":%" PRIu64 ",\"held\":%" PRIu64 ",\"confirmed\":%" PRIu64
+                    ",\"unconfirmed_dropped\":%" PRIu64 ",\"thinned\":%" PRIu64 ",\"send_errors\":%" PRIu64
+                    ",\"no_time\":%" PRIu64 ",\"decode_time\":%" PRIu64 ",\"contradicted\":%" PRIu64,
+                    now.ira_sent, now.ira_held, now.ira_confirmed, now.ira_unconfirmed_dropped, now.ira_thinned,
+                    now.ira_send_errors, now.ira_no_time, now.ira_decode_time, now.ira_contradicted);
                 m = add < 0 ? -1 : m + add;
             }
             if (m > 0 && (size_t)m < sizeof json) {

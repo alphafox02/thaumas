@@ -297,8 +297,8 @@ int main(int argc, char **argv)
             ++valid;
             const struct ira_header *h = &read.header;
             double radius = sqrt((double)h->x * h->x + (double)h->y * h->y + (double)h->z * h->z);
-            if (h->rai != 48 || h->sat > 127 || h->beam > 63 || h->unk > 3 || h->sb > 31 || h->corrected[0] > 1 ||
-                h->corrected[1] > 1 || h->corrected[2] > 1 ||
+            if (h->rai != 48 || h->sat > 127 || h->beam > 63 || h->unk > 3 || h->sb > 31 || h->corrected[0] > 2 ||
+                h->corrected[1] > 2 || h->corrected[2] > 2 ||
                 !((radius >= 1770 && radius <= 1810) || (radius >= 1580 && radius <= 1605)) ||
                 h->satellite != (radius > 1700) || read.symbols != IRA_FRAME_SYMBOLS)
                 fail("valid header invariants", it);

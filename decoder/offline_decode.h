@@ -137,9 +137,9 @@ struct ira_candidate {
 };
 /* NULL and HEADER filled when all three codewords pass; else the reason. BITS: UW-first frame bits. */
 const char *decode_ira_header(const char *bits, size_t symbols, struct ira_header *header);
-/* False without a sync; otherwise the valid read with the fewest corrected bits (more than one in a
- * codeword: rejected, "corrections"), else the read that got furthest through the checks (its reject
- * says why). */
+/* False without a sync; otherwise the valid read with the fewest corrected bits (at most two in a
+ * codeword, the code's own limit; "corrections" guards that limit), else the read that got furthest
+ * through the checks (its reject says why). */
 bool recover_ira(const struct fpga_iq_sample *samples, size_t count, const size_t *offsets, size_t hint_count,
                  struct ira_candidate *result);
 
