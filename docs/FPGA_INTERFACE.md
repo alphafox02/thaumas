@@ -36,18 +36,33 @@ Other registers hold capture settings that the bitstream sets at power-up; a rea
 ### GPS serial input
 
 Bitstreams from release v0.3 on also receive a GPS module's serial output (NMEA, 8 data bits, no
-parity, 1 stop bit) on header JP5 pin 9 of the PlutoSky R1. In older bitstreams `GPS_CFG` reads
-`0xDEADBEEF`; the interface version stays 4.
+parity, 1 stop bit) on header JP5 pin 9 of the PlutoSky R1, or JP5 pin 3 of the PlutoSky R2. In older
+bitstreams `GPS_CFG` reads `0xDEADBEEF`; the interface version stays 4.
 
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | 0x84 | GPS_RX | RO | Reading takes one byte: bits 7:0 the byte, bit 8 set if there was one, bits 26:16 the bytes waiting before this read. Only one program may read it; on the board that is `iri_ring ppsclock`. |
 | 0x88 | GPS_STAT | RO | Bit 0 line level, bit 1 line seen high, bit 2 line seen low, bits 15:8 framing errors, bits 23:16 bytes lost because nobody read them (both stop at 255) |
-| 0x8C | GPS_CFG | RW | Bits 15:0 bit time in 100 MHz clocks (default 10417, 9600 baud). Writing bit 31 set empties the buffer and clears the counters. Bits 17:16 select the input; leave them 0 (pin 9). |
+| 0x8C | GPS_CFG | RW | Bits 15:0 bit time in 100 MHz clocks (default 10417, 9600 baud). Writing bit 31 set empties the buffer and clears the counters. Bits 17:16 select the input; leave them 0 (the board's GPS pin above). |
 | 0x90 | GPS_BYTES | RO | Bytes received |
 
 The buffer holds 1024 bytes, about two seconds of a typical module's output, so read it at least once
 a second. `iri_ring ppsclock` keeps the GPS state in `/tmp/iri_gps` and `iri_ring info` shows it.
+
+### PlutoSky R2: 10 MHz reference
+
+On the PlutoSky R2 the bitstream also manages the board's 10 MHz reference PLL (10M_IN). Its state is on
+the processor's EMIO GPIO, not in the register page (Linux GPIO numbers on the base firmware):
+
+| EMIO | Linux GPIO | Direction | Meaning |
+|---|---|---|---|
+| 17 | 977 | in | 1 = the 40 MHz oscillator is locked to 10M_IN |
+| 18 | 978 | in | 1 = the PLL steers the oscillator (locked, or trying to lock); 0 = the oscillator runs free |
+| 19 | 979 | out | a rising edge asks for a new attempt to lock (`iri_cfg.sh ref-probe`) |
+
+At power-up the bitstream tries to lock once. Without a reference it stops steering, so the oscillator
+runs at its own frequency instead of being pulled away from it. If the reference is lost while locked,
+it stops steering the same way.
 
 ## Time base
 

@@ -6,13 +6,21 @@ which USB port), it points to your board's page in `boards/`.
 You need: the board, an L-band antenna for 1616–1626.5 MHz (an Iridium patch or similar, with an LNA
 if the cable is long), an external bias-T if the antenna is active (Pluto-class boards don't power the
 antenna port; see [ANTENNA_POWER.md](ANTENNA_POWER.md)), a microSD card (any size: the files take
-about 25 MB), USB cables as your board's page describes (on the PlutoSky: one for power, one for the
-USB network during setup), and for normal use an Ethernet cable to your router. A GPS module with a
-1 PPS output is optional: see your board's page.
+about 25 MB), USB cables as your board's page describes (PlutoSky 7020 R1: one for power, one for the
+USB network during setup; PlutoSky R2: one, for both), and for normal use an Ethernet cable to your
+router. A GPS module with a 1 PPS output is optional: see your board's page.
 
 ## 1. Prepare the SD card
 
-1. Download the release zip for your board (`thaumas-<board>-<version>.zip`) and unzip it.
+1. Download the release zip for your board and unzip it. Each release has one zip per board:
+
+   | Your board | How to tell | Download |
+   |---|---|---|
+   | OpenSourceSDRLab PlutoSky 7020 R1 | no boot switch outside, no 10M_IN port | `thaumas-plutosky-7020-r1-<version>.zip` |
+   | OpenSourceSDRLab PlutoSky R2 | a two-position BOOT switch and a 10M_IN port | `thaumas-plutosky-7020-r2-<version>.zip` |
+
+   Use only your board's zip. Each holds that board's own FPGA design and boot files; the boards use
+   the same chip in different packages, so on the other board they would drive the wrong pins.
 2. Format the card as **FAT32** (one partition). Windows formats cards over 32 GB as exFAT only; use a
    FAT32 formatting tool for those, or a smaller card.
 3. Copy **everything inside the `sd/` folder** to the root of the card. The card should then show

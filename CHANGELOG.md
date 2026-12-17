@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6 (unreleased)
+
+- New board: OpenSourceSDRLab PlutoSky R2 (XC7Z020-2 CLG484, AD9361), with its own release zip,
+  bitstream and base firmware. The receiver is the same as on the PlutoSky 7020 R1; the R2's Ethernet
+  runs through the FPGA. boards/plutosky-7020-r2 has the boot switch setting, power, and GPS wiring
+  (PPS on JP5 pin 21; the header's other lines are 1.8 V).
+- PlutoSky R2 base firmware: built from the vendor's published R2 patch plus two corrections to its
+  device tree (boards/plutosky-7020-r2/patches): the Ethernet PHY's ID, and the PHY's transmit clock
+  delay. Without them the R2 could stop sending on Ethernet after some boots while still receiving.
+  `build-base-firmware.sh` applies a board's `patches/` after the vendor's patch, and the source
+  archive includes them.
+- PlutoSky R2: 10 MHz reference input. The bitstream keeps the board's PLL steering the 40 MHz
+  oscillator only while it is locked to 10M_IN. Without a reference the oscillator runs free, instead
+  of being pulled off frequency. `iri_cfg.sh ref-probe` tries again after a reference is connected,
+  and the status page shows whether one is in use.
+- Status page and `iri_cfg.sh health`: FPGA/CPU and radio chip temperatures, free memory and the
+  decoder's memory.
+- `iri_ring info` no longer names a PlutoSky 7020 R1 header pin when no GPS serial data arrives.
+- PlutoSky 7020 R1: the bitstream, base firmware and decoder are the same as in v0.5.
+
 ## v0.5 (2026-12-08)
 
 - Decoder: Iridium ring alerts as a local feed. With `FEED_IRA=udp:HOST:PORT` (settings page; off

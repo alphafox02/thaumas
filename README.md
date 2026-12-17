@@ -42,6 +42,7 @@ where Iris's messages come from.
 | Board | Folder | Status |
 |---|---|---|
 | OpenSourceSDRLab PlutoSky 7020 R1 (XC7Z020-2 CLG400, AD9361) | [boards/plutosky-7020-r1](boards/plutosky-7020-r1) | Tested |
+| OpenSourceSDRLab PlutoSky R2 (XC7Z020-2 CLG484, AD9361, 10 MHz reference input) | [boards/plutosky-7020-r2](boards/plutosky-7020-r2) | Tested |
 
 Other Pluto-class boards can be added: see [docs/ADDING_A_BOARD.md](docs/ADDING_A_BOARD.md). Boards
 with the smaller Zynq 7010, such as the original ADALM-Pluto, don't have room for the FPGA design.
@@ -60,7 +61,9 @@ studied, rebuilt and changed, or replaced by another reader, without the FPGA so
 
 ## Quick start
 
-1. Unzip the release for your board and copy everything in `sd/` to a FAT32 microSD card.
+1. Download the zip for your board (each release has one per board:
+   [which one](docs/GETTING_STARTED.md#1-prepare-the-sd-card)), unzip it and copy everything in `sd/`
+   to a FAT32 microSD card.
 2. Set the board to boot from SD (your board's page), connect the antenna and the USB data port.
 3. Over USB, open http://192.168.2.1/cgi-bin/iri.cgi. Change the password (default `analog`) and set
    your station and feed ([docs/FEEDING.md](docs/FEEDING.md)).
