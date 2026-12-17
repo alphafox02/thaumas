@@ -47,7 +47,7 @@ elif [ "$REQUEST_METHOD" = POST ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LEN
     echo "<h2 class=bad>Wrong password: nothing was changed</h2>"; BODY=
   fi
   ACT=$(field action | sed -n 's/^\([a-z-]*\)$/\1/p')
-  case $ACT in start-decoder|stop-decoder|restart-decoder|capture-on|capture-off)
+  case $ACT in start-decoder|stop-decoder|restart-decoder|capture-on|capture-off|ref-probe)
     echo "<h2>Action</h2><pre>"; $CFG "$ACT" 2>&1 | esc; echo "</pre>"; BODY= ;;
     set-password)
       echo "<h2>Password</h2><pre>"
@@ -86,7 +86,8 @@ PW='<input type=password name=password placeholder="root password" size=14>'
 echo "<p><a href=\"iri.cgi\">refresh</a> · <a href=\"iri.cgi?auto=10\">auto-refresh 10 s</a> · <a href=\"iri.cgi\">stop</a></p>"
 
 echo "<h2>Control</h2><pre>"; $CFG status 2>&1 | esc; echo "</pre>"
-[ -n "$ALLOW" ] && for a in start-decoder stop-decoder restart-decoder capture-on capture-off; do
+REF=; $CFG has-refclk && REF=ref-probe   # PlutoSky R2: retry locking to a 10 MHz reference connected after power-up
+[ -n "$ALLOW" ] && for a in start-decoder stop-decoder restart-decoder capture-on capture-off $REF; do
   printf '<form method=post action=iri.cgi style="display:inline"><input type=hidden name=action value=%s>%s<input type=submit value="%s"></form> ' "$a" "$PW" "$a"
 done
 echo "<h2>Network</h2><pre>"; $CFG net 2>&1 | esc; echo "</pre>"

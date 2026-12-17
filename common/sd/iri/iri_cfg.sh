@@ -10,6 +10,7 @@
 #   iri_cfg.sh net                 network, time and feed status
 #   iri_cfg.sh health              temperatures (FPGA/CPU die, radio chip) and memory
 #   iri_cfg.sh ref-probe           PlutoSky R2: try to lock to the 10 MHz reference (10M_IN) again
+#   iri_cfg.sh has-refclk          exit status 0 on a board with a 10 MHz reference input (PlutoSky R2)
 #   iri_cfg.sh check-password      exit 0 if the password on stdin is root's (set-password: set it from
 #                                  stdin and keep it on the card; default-password: exit 0 if still 'analog')
 #   iri_cfg.sh passwd              change root's password and keep it on the card (save-password: keep
@@ -220,7 +221,7 @@ refclk_status() {
   case "$(gpio_in $REFG)$(gpio_in $((REFG + 1)))" in
     11) echo "10 MHz reference: locked (the oscillator follows 10M_IN)" ;;
     01) echo "10 MHz reference: trying to lock" ;;
-    *)  echo "10 MHz reference: not in use (oscillator free-running; after connecting one: iri_cfg.sh ref-probe)" ;;
+    *)  echo "10 MHz reference: not in use (oscillator free-running; after connecting one: ref-probe on the status page, or iri_cfg.sh ref-probe)" ;;
   esac
 }
 refclk_probe() {
@@ -281,6 +282,7 @@ case "$1" in
   net) net_status ;;
   health) health ;;
   ref-probe) refclk_probe ;;
+  has-refclk) has_refclk ;;
   check-password) check_password ;;
   set-password) lock || exit 1; set_password ;;
   default-password) echo analog | { h=$(grep '^root:' "$SHADOW" | cut -d: -f2); [ "$(hash_like "$h")" = "$h" ]; } ;;
