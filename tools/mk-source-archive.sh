@@ -43,10 +43,12 @@ sources/plutosdr-fw/    ADI plutosdr-fw $FW_TAG ($FW_COMMIT) and its submodules 
 $(basename "$FW_PATCH_URL")
                         the board vendor's patch, applied before building (from $FW_PATCH_URL)
 legal-info-*.tar.gz     Buildroot legal-info: source and licence of every root-file-system package
-thaumas/                the build script and board files used
+thaumas/                the build script and board files used; thaumas/<board>/patches/, if present,
+                        holds our own corrections, applied after the vendor's patch
 
-To rebuild: apply the patch to sources/plutosdr-fw (patch -p1), then follow thaumas/build-base-firmware.sh
-(its "build" step), with Vivado/Vitis 2022.2.
+To rebuild: apply the vendor's patch to sources/plutosdr-fw (patch -p1), then any patches in
+thaumas/<board>/patches/ in name order (patch -p1), then follow thaumas/build-base-firmware.sh (its
+"build" step), with Vivado/Vitis 2022.2.
 TXT
 tar -C "$STAGE" --owner=0 --group=0 --numeric-owner --sort=name -c "$NAME" | xz -T8 -6 > "$OUT"
 ls -la "$OUT"; sha256sum "$OUT"

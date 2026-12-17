@@ -4,7 +4,7 @@
 # Rebuild a board's base firmware (Linux, U-Boot, root file system, BOOT.bin) from the pinned public
 # sources, so that the published SD image comes with its exact source.
 #
-#   build-base-firmware.sh fetch BOARD_DIR WORK         clone, check every pin, apply the board patch
+#   build-base-firmware.sh fetch BOARD_DIR WORK         clone, check every pin, apply the board patch(es)
 #   build-base-firmware.sh build BOARD_DIR WORK VIVADO_SETTINGS
 #   build-base-firmware.sh build-neutral BOARD_DIR WORK VIVADO_SETTINGS   (same, recorded paths are /mnt/build)
 #
@@ -38,6 +38,15 @@ fetch)
     else
         patch -p1 < "$WORK/board.patch"
     fi
+    # our own corrections for the board, if any, on top of the vendor's patch, in name order
+    for bp in "$BOARD_DIR"/patches/*.patch; do
+        [ -e "$bp" ] || continue
+        if patch -p1 --dry-run -R -s -f < "$bp" > /dev/null 2>&1; then
+            echo "already applied: $(basename "$bp")"
+        else
+            patch -p1 < "$bp"
+        fi
+    done
     ;;
 build)
     VIVADO_SETTINGS=$4
