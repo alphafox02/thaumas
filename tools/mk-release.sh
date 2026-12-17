@@ -7,12 +7,13 @@
 #                BOOT.bin devicetree.dtb uImage uramdisk.image.gz uEnv.txt
 #     BITSTREAM  the Thaumas bitstream for this board (.bit.bin)
 #     DECODER    the decoder binary (static ARMv7 hard-float)
-# Output: OUTDIR/thaumas-<board>-<version>.zip (sd/ plus licence files) and SHA256SUMS.
+# Output: OUTDIR/thaumas-<board>-<version>.zip (sd/ plus licence files), and its lines in OUTDIR/SHA256SUMS
+# (kept for the other boards already released into OUTDIR).
 # The two source archives must already be in OUTDIR, or nothing is released:
 #   thaumas-<board>-<version>-base-source.tar.xz  mk-source-archive.sh, from the same base build
 #   thaumas-<board>-<version>-libs-source.tar.xz  mk-libs-source.sh, on the machine that built DECODER
 set -euo pipefail
-[ $# -eq 6 ] || { sed -n 4,14p "$0"; exit 2; }
+[ $# -eq 6 ] || { sed -n 4,15p "$0"; exit 2; }
 BOARD_DIR=$(cd "$1" && pwd); BASE=$2; BIT=$3; DEC=$4; VER=$5; OUT=$6
 R=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=/dev/null
@@ -46,6 +47,9 @@ chmod 755 "$SD/iri/"*.sh "$SD/iri/iri.cgi" "$SD/iri/iri_ring" "$SD/iri/iri_sntp"
 
 cat > "$SD/README.txt" <<EOF
 Thaumas $VER for the $BOARD_NAME
+
+Only for the $BOARD_NAME. Every board has its own release zip:
+this card's FPGA design and boot files must not be used on any other board.
 
 Copy everything in this folder to the root of a FAT32 SD card, edit iri/iri.conf, insert, power on.
 Delete iri_enable to boot the plain base firmware instead.
@@ -88,4 +92,8 @@ fi
 rm -f "$STAGE/rootfs.cpio"
 
 (cd "$STAGE" && rm -f "$OUT/$REL.zip" && zip -q -r -X "$OUT/$REL.zip" "$REL")
-(cd "$OUT" && sha256sum "$REL.zip" "$REL-base-source.tar.xz" "$REL-libs-source.tar.xz" | tee SHA256SUMS)
+# SHA256SUMS covers every board released into OUTDIR: this board's lines replace its old ones
+(cd "$OUT" && { [ -f SHA256SUMS ] && grep -v -F -e "  $REL.zip" -e "  $REL-base-source.tar.xz" \
+    -e "  $REL-libs-source.tar.xz" SHA256SUMS
+    sha256sum "$REL.zip" "$REL-base-source.tar.xz" "$REL-libs-source.tar.xz"; } | sort -k2 > SHA256SUMS.new &&
+    mv SHA256SUMS.new SHA256SUMS && cat SHA256SUMS)
