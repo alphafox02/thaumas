@@ -796,7 +796,7 @@ static void gps_info(void)
         uint32_t b0 = rd(R_GPS_BYTES);
         usleep(1200000); /* a GPS sends at least once a second */
         if (rd(R_GPS_BYTES) == b0)
-            printf("gps: no serial data (GPS TX goes to header JP5 pin 9)\n");
+            printf("gps: no serial data (the GPS TX line is optional: see the board's GPS wiring)\n");
         else if (!ppsclock_running())
             printf("gps: serial data, read once iri_ring ppsclock runs (it starts at boot)\n");
         else
