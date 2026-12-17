@@ -8,6 +8,8 @@
 #   iri_cfg.sh capture-on | capture-off      FPGA capture into the ring (the radio stays tuned)
 #   iri_cfg.sh ntp-now             one SNTP sync now
 #   iri_cfg.sh net                 network, time and feed status
+#   iri_cfg.sh health              temperatures (FPGA/CPU die, radio chip) and memory
+#   iri_cfg.sh ref-probe           PlutoSky R2: try to lock to the 10 MHz reference (10M_IN) again
 #   iri_cfg.sh check-password      exit 0 if the password on stdin is root's (set-password: set it from
 #                                  stdin and keep it on the card; default-password: exit 0 if still 'analog')
 #   iri_cfg.sh passwd              change root's password and keep it on the card (save-password: keep
@@ -192,6 +194,44 @@ save_password() {   # keep root's password hash on the card; autorun.sh restores
   echo "root password saved on the card; it is restored at every boot"
 }
 
+# Temperatures and memory: a few sysfs and /proc reads, nothing kept or written.
+health() {
+  for d in /sys/bus/iio/devices/iio:device*; do
+    case "$(cat "$d/name" 2>/dev/null)" in
+      xadc) z=$(awk -v r="$(cat "$d/in_temp0_raw")" -v o="$(cat "$d/in_temp0_offset")" -v s="$(cat "$d/in_temp0_scale")" \
+                'BEGIN { printf "%.1f", (r + o) * s / 1000 }' 2>/dev/null) ;;
+      ad9361-phy) a=$(awk -v t="$(cat "$d/in_temp0_input")" 'BEGIN { printf "%.1f", t / 1000 }' 2>/dev/null) ;;
+    esac
+  done
+  echo "temperature: FPGA/CPU ${z:-n/a} C, radio ${a:-n/a} C"
+  m=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { v = $2 } END { printf "memory: %d MB available of %d MB", v / 1024, t / 1024 }' /proc/meminfo)
+  p=$(pidof iri_decoder) && r=$(awk '/^VmRSS:/ { printf ", decoder %d MB", $2 / 1024 }' "/proc/${p%% *}/status" 2>/dev/null)
+  echo "$m$r"
+  refclk_status
+}
+
+# PlutoSky R2 only (its Ethernet is in the FPGA): the 40 MHz oscillator locks to 10M_IN.  The FPGA
+# reports on PS GPIO (EMIO 17 = locked, 18 = charge pump on) and takes a probe request on EMIO 19.
+REFG=$((960 + 17))
+has_refclk() { [ -e /proc/device-tree/__symbols__/gmii_to_rgmii_0 ]; }   # PlutoSky R2: Ethernet through the FPGA
+gpio_in() { [ -d "/sys/class/gpio/gpio$1" ] || echo "$1" > /sys/class/gpio/export 2>/dev/null; cat "/sys/class/gpio/gpio$1/value" 2>/dev/null; }
+refclk_status() {
+  has_refclk || return 0
+  case "$(gpio_in $REFG)$(gpio_in $((REFG + 1)))" in
+    11) echo "10 MHz reference: locked (the oscillator follows 10M_IN)" ;;
+    01) echo "10 MHz reference: trying to lock" ;;
+    *)  echo "10 MHz reference: not in use (oscillator free-running; after connecting one: iri_cfg.sh ref-probe)" ;;
+  esac
+}
+refclk_probe() {
+  has_refclk || { echo "this board has no 10 MHz reference input"; return 1; }
+  g=$((REFG + 2))
+  [ -d "/sys/class/gpio/gpio$g" ] || echo "$g" > /sys/class/gpio/export
+  echo out > "/sys/class/gpio/gpio$g/direction" && echo 0 > "/sys/class/gpio/gpio$g/value"
+  echo 1 > "/sys/class/gpio/gpio$g/value"; echo 0 > "/sys/class/gpio/gpio$g/value"
+  sleep 1; refclk_status
+}
+
 case "$1" in
   get)
     load; for k in $KEYS DECODER_ARGS; do eval "echo $k=\${$k}"; done ;;
@@ -239,6 +279,8 @@ case "$1" in
     echo "saved" ;;
   passwd) lock || exit 1; passwd -a sha256 root && save_password ;;
   net) net_status ;;
+  health) health ;;
+  ref-probe) refclk_probe ;;
   check-password) check_password ;;
   set-password) lock || exit 1; set_password ;;
   default-password) echo analog | { h=$(grep '^root:' "$SHADOW" | cut -d: -f2); [ "$(hash_like "$h")" = "$h" ]; } ;;

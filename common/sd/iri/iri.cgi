@@ -100,6 +100,7 @@ else
   echo "time: $(date -u '+%Y-%m-%d %H:%M:%S UTC'), NOT synced (feeds send nothing until it is)"
 fi
 echo "up $(cut -d' ' -f1 /proc/uptime) s, load $(cut -d' ' -f1-3 /proc/loadavg)"
+$CFG health 2>&1 | esc
 echo "</pre>"
 
 echo "<h2>Recent ACARS</h2><pre>"
