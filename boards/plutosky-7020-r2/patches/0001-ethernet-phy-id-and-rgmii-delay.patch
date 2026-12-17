@@ -1,0 +1,27 @@
+Ethernet on the PlutoSky R2: two corrections to the vendor's device tree (applied after the vendor's
+board patch).
+
+- The Ethernet PHY is an RTL8211F, PHY ID 0x001cc916; the vendor tree names 0x011cc916, so Linux binds
+  the generic PHY driver instead of the Realtek one. The generic driver is released and bound again
+  whenever the interface goes down and up, and the GMII-to-RGMII converter's driver then stops setting
+  the converter's link speed. After the FPGA is reloaded at boot the converter is left at 10 Mbps and
+  the board stops transmitting on a 1 Gbit/s link.
+- With the Realtek driver, phy-mode "rgmii-rxid" switches off the PHY's transmit clock delay, which this
+  board needs: "rgmii-id" keeps both delays on (the PHY's power-on setting).
+
+--- a/linux/arch/arm/boot/dts/zynq-pluto-sdr.dtsi
++++ b/linux/arch/arm/boot/dts/zynq-pluto-sdr.dtsi
+@@ -49,11 +49,11 @@
+ 	status = "okay";
+ 
+ 	phy-handle = <&phy0>;
+-	phy-mode = "rgmii-rxid";
++	phy-mode = "rgmii-id";
+ 	xlnx,has-mdio = <0x1>;
+ 	gmii2rgmii-phy-handle = <&gmii_to_rgmii_0>;
+ 	phy0: phy@1 {
+-		compatible = "ethernet-phy-id011c.c916";
++		compatible = "ethernet-phy-id001c.c916";
+ 		device_type = "ethernet-phy";
+ 		reg = <0x1>;
+ 	};
