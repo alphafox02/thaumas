@@ -7,13 +7,15 @@ the whole band at 12.5 MS/s, and the ARM processor next to it decodes them on th
 - Iridium IDA frames and SBD messages, including two-segment SBD;
 - ACARS over Iridium, with multi-block messages joined, and application decoding through
   [libacars](https://github.com/szpajder/libacars) (ADS-C, CPDLC, MIAM and the rest);
-- feeds to aggregators such as airframes.io or acarshub, a status page and status files;
+- feeds to aggregators such as airframes.io or acarshub, a status page (with the chip temperatures and
+  memory) and status files;
 - Iridium ring alerts (satellite, spot beam and position) as a local feed for your own map or
   analysis tools, off by default and never sent to the aggregators
   ([docs/FEEDING.md](docs/FEEDING.md#ring-alerts-local-only));
 - optional GPS input: the PPS signal gives receive times accurate to about a microsecond and steers
   the system clock to GPS; the serial (NMEA) output sets the clock when there is no network time,
-  and the status page shows the fix and position.
+  and the status page shows the fix and position;
+- on the PlutoSky R2, an optional 10 MHz reference input for the radio's clock.
 
 It runs from the SD card, needs no PC once configured, and draws a few watts.
 
@@ -53,7 +55,7 @@ with the smaller Zynq 7010, such as the original ADALM-Pluto, don't have room fo
 |---|---|---|
 | Decoder, board tools (`iri_ring`, `iri_sntp`), boot and configuration scripts, status page, build tools | Source in this repository | GPL-3.0-or-later ([COPYING](COPYING)) |
 | FPGA bitstream | Binary, in the releases | [BITSTREAM-LICENSE.md](BITSTREAM-LICENSE.md): may be redistributed unmodified and not sold on its own; the FPGA source is not published ([why](LICENSING.md#why-the-fpga-source-isnt-published)) |
-| The board's base firmware (Linux, U-Boot, root file system) | Binary in the SD image; its full source in a separate archive next to each release | GPL and other open-source licences; rebuilt from the board vendor's published sources ([tools/build-base-firmware.sh](tools/build-base-firmware.sh)) |
+| The board's base firmware (Linux, U-Boot, root file system) | Binary in the SD image; its full source in a separate archive next to each release | GPL and other open-source licences; rebuilt from the board vendor's published sources, plus any corrections in the board's folder ([tools/build-base-firmware.sh](tools/build-base-firmware.sh)) |
 
 The decoder and the FPGA are separate programs. The decoder reads the FPGA's output from a memory
 ring whose format is documented in [docs/FPGA_INTERFACE.md](docs/FPGA_INTERFACE.md), so it can be

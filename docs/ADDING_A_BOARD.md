@@ -12,7 +12,9 @@ A board needs:
    sections the getting-started guide points to: Ports, Boot from SD, Power, Antenna and any firmware
    variants),
    `SOURCES.md` (the base firmware's sources and pins) and `uEnv-iri.txt` (the U-Boot lines
-   that load the bitstream and the Thaumas RAM disk).
+   that load the bitstream and the Thaumas RAM disk). If the vendor's firmware needs fixing, put the
+   fixes in `patches/` as `patch -p1` files: the build applies them after the vendor's patch, and the
+   release's source archive includes them (see `boards/plutosky-7020-r2/patches/`).
 3. **A hardware test:** boot, capture for an hour, decode traffic, check the **Status** and **Network**
    sections of the page, and report the results in the pull request.
 
