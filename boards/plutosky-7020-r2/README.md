@@ -40,9 +40,11 @@ GPS below); put a fuse in the 5 V lead and see [ANTENNA_POWER.md](../../docs/ANT
 
 The board's 40 MHz oscillator can be locked to a 10 MHz reference on **10M_IN** (an ADF4001 PLL).
 The Thaumas bitstream keeps the PLL steering the oscillator only while it is locked: at power-up it
-tries to lock, and without a reference it leaves the oscillator free-running. A reference connected
-later is used after `iri_cfg.sh ref-probe` or a restart. The status page shows
-`10 MHz reference: locked` or `not in use`.
+tries to lock, and without a reference it leaves the oscillator free-running. For a reference connected
+later, press **ref-probe** on the status page (over USB, with the root password), run
+`iri_cfg.sh ref-probe`, or restart. The status page shows `10 MHz reference: locked` or `not in use`.
+The board doesn't keep retrying on its own: each attempt briefly steers the oscillator, which would
+disturb reception every time there is no reference.
 
 ## GPS (optional)
 

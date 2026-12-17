@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.6 (unreleased)
+## v0.6.1 (2026-12-16)
+
+- PlutoSky R2: the status page has a **ref-probe** button (over USB, with the root password) that tries
+  again to lock to a 10 MHz reference connected after power-up, as `iri_cfg.sh ref-probe` does.
+- The bitstreams, base firmware and decoder are the same as in v0.6.
+
+## v0.6 (2026-12-16)
 
 - New board: OpenSourceSDRLab PlutoSky R2 (XC7Z020-2 CLG484, AD9361), with its own release zip,
   bitstream and base firmware. The receiver is the same as on the PlutoSky 7020 R1; the R2's Ethernet
